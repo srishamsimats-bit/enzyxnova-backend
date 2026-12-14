@@ -1,7 +1,11 @@
+import json
 import os
 import re
 import secrets
 from datetime import datetime
+from pathlib import Path
+from urllib.error import HTTPError, URLError
+from urllib.request import Request, urlopen
 
 from flask import Flask, request, jsonify
 from flask_cors import CORS
@@ -12,10 +16,23 @@ import pymysql
 pymysql.install_as_MySQLdb()
 
 app = Flask(__name__)
-CORS(app)
+cors_origins = [
+    origin.strip()
+    for origin in os.environ.get(
+        'CORS_ORIGINS',
+        'http://localhost,http://127.0.0.1,http://10.0.2.2',
+    ).split(',')
+    if origin.strip()
+]
+CORS(app, origins=cors_origins)
 
-# ✅ Reads from Railway environment variable
-db_url = os.environ.get('DATABASE_URL', '')
+db_url = os.environ.get('DATABASE_URL', '').strip()
+using_local_sqlite = not db_url
+if using_local_sqlite:
+    local_db_dir = Path(__file__).resolve().parent / 'instance'
+    local_db_dir.mkdir(parents=True, exist_ok=True)
+    local_db_path = (local_db_dir / 'enzyxnova-dev.sqlite3').as_posix()
+    db_url = 'sqlite:///' + local_db_path
 app.config['SQLALCHEMY_DATABASE_URI'] = db_url
 app.config['SQLALCHEMY_TRACK_MODIFICATIONS'] = False
 
@@ -217,6 +234,65 @@ def get_current_user():
     if not user:
         return jsonify({'error': 'Not authenticated'}), 401
     return jsonify(user_to_dict(user)), 200
+
+
+@app.route('/analyze', methods=['POST'])
+def analyze():
+    if not current_user_from_token():
+        return jsonify({'error': 'Not authenticated'}), 401
+
+    api_key = os.environ.get('GROQ_API_KEY', '').strip()
+    if not api_key:
+        return jsonify({'error': 'Analysis provider is not configured on the backend.'}), 503
+
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict):
+        return jsonify({'error': 'A JSON request body is required'}), 400
+    messages = data.get('messages')
+    if not isinstance(messages, list) or not messages:
+        return jsonify({'error': 'Analysis messages are required'}), 400
+    if any(
+        not isinstance(message, dict)
+        or not isinstance(message.get('role'), str)
+        or not isinstance(message.get('content'), str)
+        for message in messages
+    ):
+        return jsonify({'error': 'Analysis messages have an invalid format'}), 400
+
+    provider_payload = {
+        'model': os.environ.get('GROQ_MODEL', 'openai/gpt-oss-120b'),
+        'temperature': 0.3,
+        'response_format': {'type': 'json_object'},
+        'messages': messages,
+    }
+    provider_request = Request(
+        'https://api.groq.com/openai/v1/chat/completions',
+        data=json.dumps(provider_payload).encode('utf-8'),
+        headers={
+            'Content-Type': 'application/json',
+            'Authorization': 'Bearer ' + api_key,
+            'User-Agent': 'EnzyXNova/1.0',
+        },
+        method='POST',
+    )
+    try:
+        with urlopen(provider_request, timeout=60) as provider_response:
+            response_body = provider_response.read()
+    except HTTPError as error:
+        error_body = error.read().decode('utf-8', 'replace')
+        app.logger.warning('Analysis provider returned HTTP %s: %s', error.code, error_body[:2000])
+        return jsonify({'error': 'Analysis provider request failed.'}), 502
+    except (URLError, TimeoutError, OSError) as error:
+        app.logger.warning('Analysis provider request failed: %s', error)
+        return jsonify({'error': 'Could not reach the analysis provider.'}), 502
+
+    try:
+        provider_result = json.loads(response_body.decode('utf-8'))
+    except (UnicodeDecodeError, json.JSONDecodeError):
+        return jsonify({'error': 'Analysis provider returned an unreadable response.'}), 502
+    if not isinstance(provider_result, dict):
+        return jsonify({'error': 'Analysis provider returned an invalid response.'}), 502
+    return jsonify(provider_result), 200
 
 
 @app.route('/profile/<int:user_id>', methods=['PUT'])
@@ -435,6 +511,11 @@ def dashboard(user_id):
 @app.route('/', methods=['GET'])
 def health():
     return jsonify({'status': 'EnzyXNova backend is running'}), 200
+
+
+if using_local_sqlite:
+    with app.app_context():
+        db.create_all()
 
 
 if __name__ == '__main__':

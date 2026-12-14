@@ -5,3 +5,4 @@ pymysql
 werkzeug
 gunicorn
 cryptography
+qrcode[pil]>=7.4,<9

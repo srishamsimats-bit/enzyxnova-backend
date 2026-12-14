@@ -1,0 +1,24 @@
+﻿name: enzyxnova
+description: EnzyXNova â€” AI-powered enzyme intelligence platform (Flutter frontend).
+publish_to: 'none'
+version: 1.0.0+1
+
+environment:
+  sdk: '>=3.6.0 <4.0.0'
+
+dependencies:
+  flutter:
+    sdk: flutter
+  cupertino_icons: ^1.0.8
+  http: ^1.2.0
+  pdf: ^3.11.1
+  printing: ^5.13.4
+  flutter_secure_storage: ^11.2.0
+
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+  flutter_lints: ^4.0.0
+
+flutter:
+  uses-material-design: true

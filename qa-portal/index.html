@@ -1,0 +1,75 @@
+﻿<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>EnzyXNova | Master QA & Security Portal</title>
+<style>
+:root{color-scheme:dark;--bg:#08121e;--panel:#101f30;--line:#23394d;--text:#e8f1f8;--muted:#91a8bc;--green:#36d399;--blue:#69b9ff}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--text);font-family:Inter,Segoe UI,Arial,sans-serif}
+header{padding:32px 7%;border-bottom:1px solid var(--line);background:#0b1928}
+h1{margin:0;font-size:clamp(25px,4vw,38px)}
+header p,.muted{color:var(--muted)}
+main{max-width:1250px;margin:auto;padding:30px 5%}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(230px,1fr));gap:16px}
+.card{background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:20px}
+.card h3{margin-top:0}
+.status{color:var(--blue);font-weight:700}
+.metric{font-size:29px;font-weight:750;margin:10px 0}
+a{color:var(--blue);text-decoration:none}
+a:hover{text-decoration:underline}
+section{margin-bottom:30px}
+footer{padding:24px;text-align:center;color:var(--muted);border-top:1px solid var(--line)}
+.small{font-size:13px;color:var(--muted)}
+</style>
+</head>
+<body>
+<header>
+  <h1>EnzyXNova</h1>
+  <p>Master Quality Assurance & Security Portal</p>
+  <span class="status">● Portal interface ready</span>
+</header>
+<main>
+<section>
+<h2>Quality Overview</h2>
+<div class="grid">
+ <article class="card"><div class="muted">Automation platform</div><div class="metric">6</div><div class="small">Required QA workflows</div></article>
+ <article class="card"><div class="muted">Mobile testing</div><div class="metric">Android</div><div class="small">Appium emulator automation</div></article>
+ <article class="card"><div class="muted">Web testing</div><div class="metric">Browser</div><div class="small">Selenium automation planned</div></article>
+ <article class="card"><div class="muted">Performance</div><div class="metric">k6</div><div class="small">Load and response checks planned</div></article>
+</div>
+</section>
+<section>
+<h2>Required GitHub Actions Workflows</h2>
+<div class="grid" id="workflows">
+ <article class="card"><h3>Appium QA</h3><p class="status">Workflow file created</p></article>
+ <article class="card"><h3>Deploy Master QA and Security Portal to GitHub Pages</h3><p class="status">Portal created; deployment pending</p></article>
+ <article class="card"><h3>Deploy Mobile Automation Reports to GitHub Pages</h3><p class="status">Pending</p></article>
+ <article class="card"><h3>K6 Load QA</h3><p class="status">Pending</p></article>
+ <article class="card"><h3>Passive Security QA</h3><p class="status">Pending</p></article>
+ <article class="card"><h3>Selenium QA</h3><p class="status">Pending</p></article>
+</div>
+</section>
+<section>
+<h2>Security & Quality Coverage</h2>
+<div class="grid">
+ <article class="card"><h3>Static analysis</h3><p class="muted">Code quality and syntax validation.</p></article>
+ <article class="card"><h3>Dependency audit</h3><p class="muted">Third-party dependency vulnerability checks.</p></article>
+ <article class="card"><h3>Passive security</h3><p class="muted">Security headers, configuration and secret exposure checks.</p></article>
+ <article class="card"><h3>Regression testing</h3><p class="muted">Backend, Flutter and mobile regression checks.</p></article>
+</div>
+</section>
+<section>
+<h2>Project Links</h2>
+<div class="card">
+<p><a href="https://github.com/srishamsimats-bit/enzyxnova-backend">GitHub repository ↗</a></p>
+<p><a href="https://enzyxnova-backend.onrender.com">Backend service ↗</a></p>
+<p><a href="../">EnzyXNova application ↗</a></p>
+</div>
+</section>
+<p class="small">Workflow statuses are informational placeholders until connected to actual GitHub Actions run data. This portal does not claim that pending tests have passed.</p>
+</main>
+<footer>EnzyXNova · Master QA & Security Portal</footer>
+</body>
+</html>

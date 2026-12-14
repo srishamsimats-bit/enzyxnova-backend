@@ -1,0 +1,27 @@
+name: K6 Load QA
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  backend-health-load:
+    name: Controlled backend health load test
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up k6
+        uses: grafana/setup-k6-action@v1
+
+      - name: Run five K6 health checks
+        env:
+          BASE_URL: https://enzyxnova-backend.onrender.com
+        run: k6 run qa-tests/k6-health-test.js

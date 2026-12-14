@@ -1,0 +1,71 @@
+﻿<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>EnzyXNova | Mobile Automation Reports</title>
+<style>
+:root{color-scheme:dark;--bg:#08121e;--panel:#102033;--line:#294158;--text:#e9f2fa;--muted:#9bb0c3;--blue:#69b9ff;--green:#36d399;--red:#ff7373}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--text);font-family:Segoe UI,Arial,sans-serif}
+header{padding:34px 7%;background:#0c1a2a;border-bottom:1px solid var(--line)}
+h1{margin:0;font-size:clamp(25px,4vw,36px)}
+header p,.muted{color:var(--muted)}
+main{max-width:1200px;margin:auto;padding:30px 5%}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:16px}
+.card{background:var(--panel);border:1px solid var(--line);padding:22px;border-radius:14px}
+.metric{font-size:30px;font-weight:750;margin:12px 0}
+.status{color:var(--blue);font-weight:700}
+.small{font-size:13px;color:var(--muted)}
+section{margin-bottom:30px}
+a{color:var(--blue);text-decoration:none}
+a:hover{text-decoration:underline}
+footer{padding:24px;text-align:center;border-top:1px solid var(--line);color:var(--muted)}
+</style>
+</head>
+<body>
+<header>
+<h1>Mobile Automation Reports</h1>
+<p>EnzyXNova · Android Appium Quality Assurance</p>
+<span class="status">● Report dashboard ready</span>
+</header>
+<main>
+<section>
+<h2>Execution Summary</h2>
+<div class="grid">
+<div class="card"><div class="muted">Test framework</div><div class="metric">Appium</div><div class="small">Android UI automation</div></div>
+<div class="card"><div class="muted">Test platform</div><div class="metric">Android</div><div class="small">Emulator-based execution</div></div>
+<div class="card"><div class="muted">Latest execution</div><div class="metric">Pending</div><div class="small">Waiting for GitHub Actions run</div></div>
+<div class="card"><div class="muted">Test results</div><div class="metric">Not available</div><div class="small">No execution result has been uploaded yet</div></div>
+</div>
+</section>
+<section>
+<h2>Test Coverage</h2>
+<div class="grid">
+<div class="card"><h3>Application launch</h3><p class="muted">Verify that the Android application starts.</p></div>
+<div class="card"><h3>Login interface</h3><p class="muted">Check login screen availability and fields.</p></div>
+<div class="card"><h3>Signup navigation</h3><p class="muted">Check access to account creation.</p></div>
+<div class="card"><h3>Form validation</h3><p class="muted">Check empty login form validation.</p></div>
+</div>
+</section>
+<section>
+<h2>Automated Test Results</h2>
+<div class="card">
+<p><strong>Passed:</strong> Awaiting execution data</p>
+<p><strong>Failed:</strong> Awaiting execution data</p>
+<p><strong>Skipped:</strong> Awaiting execution data</p>
+<p class="small">Results will be reported only after the Appium workflow produces actual test output. This dashboard does not invent successful test counts.</p>
+</div>
+</section>
+<section>
+<h2>Project Navigation</h2>
+<div class="card">
+<p><a href="../">EnzyXNova application ↗</a></p>
+<p><a href="../qa/">Master QA and Security Portal ↗</a></p>
+<p><a href="https://github.com/srishamsimats-bit/enzyxnova-backend">GitHub repository ↗</a></p>
+</div>
+</section>
+</main>
+<footer>EnzyXNova · Mobile Automation Reporting</footer>
+</body>
+</html>

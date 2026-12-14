@@ -1,0 +1,68 @@
+name: Selenium QA
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  flutter-web-browser:
+    name: Five Selenium browser tests
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+
+      - name: Build Flutter web application
+        run: |
+          flutter pub get
+          flutter build web --release \
+            --base-href "/enzyxnova-backend/" \
+            --dart-define=API_BASE_URL=https://enzyxnova-backend.onrender.com
+
+      - name: Set up Chrome
+        uses: browser-actions/setup-chrome@v1
+
+      - name: Set up Python and Selenium
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Install Selenium and pytest
+        run: python -m pip install selenium pytest
+
+      - name: Serve the built website
+        run: |
+          nohup python3 -m http.server 8080 \
+            --directory build/web > /tmp/enzyxnova-web.log 2>&1 &
+          for i in $(seq 1 30); do
+            if curl --silent --fail http://127.0.0.1:8080/ > /dev/null; then
+              break
+            fi
+            sleep 2
+          done
+          curl --fail http://127.0.0.1:8080/ > /dev/null
+
+      - name: Run five Selenium browser tests
+        env:
+          ENZYXNOVA_TEST_URL: http://127.0.0.1:8080/
+        run: python -m pytest qa-tests/test_selenium.py -v --junitxml=selenium-results.xml
+
+      - name: Upload Selenium test results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: selenium-test-results
+          path: selenium-results.xml
+          if-no-files-found: ignore

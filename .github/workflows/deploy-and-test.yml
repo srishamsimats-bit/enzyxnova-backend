@@ -1,5 +1,4 @@
-name: Deploy and Test
-
+name: Deploy Master QA and Security Portal to GitHub Pages
 on:
   push:
     branches:
@@ -14,13 +13,28 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  mobile-reports:
+    uses: ./.github/workflows/mobile-reports.yml
+
   build:
+    needs: mobile-reports
     runs-on: ubuntu-latest
     permissions:
       contents: read
     steps:
       - name: Check out repository
         uses: actions/checkout@v4
+
+      - name: Set up Python for portal tests
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Install portal test runner
+        run: python -m pip install pytest
+
+      - name: Run five Master QA Portal tests
+        run: python -m pytest qa-tests/test_master_portal.py -v
 
       - name: Set up stable Flutter
         uses: subosito/flutter-action@v2
@@ -38,6 +52,17 @@ jobs:
 
       - name: Build release web app
         run: flutter build web --release --base-href "/enzyxnova-backend/" --dart-define=API_BASE_URL=https://enzyxnova-backend.onrender.com
+
+      - name: Add Master QA Portal to Pages site
+        run: |
+          mkdir -p build/web/qa
+          cp -R qa-portal/. build/web/qa/
+
+      - name: Download Mobile Automation Reports
+        uses: actions/download-artifact@v4
+        with:
+          name: mobile-report-site
+          path: build/web/mobile-reports
 
       - name: Upload GitHub Pages artifact
         if: github.event_name != 'pull_request'

@@ -28,7 +28,7 @@ jobs:
         run: |
           flutter pub get
           flutter build web --release \
-            --base-href "/enzyxnova-backend/" \
+            --base-href "/" \
             --dart-define=API_BASE_URL=https://enzyxnova-backend.onrender.com
 
       - name: Set up Chrome

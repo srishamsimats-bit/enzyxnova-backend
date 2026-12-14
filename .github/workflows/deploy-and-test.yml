@@ -1,4 +1,4 @@
-﻿name: Deploy and Test
+name: Deploy and Test
 
 on:
   push:
@@ -37,7 +37,7 @@ jobs:
         run: flutter test
 
       - name: Build release web app
-        run: flutter build web --release --base-href "/enzyxnova-backend/"
+        run: flutter build web --release --base-href "/enzyxnova-backend/" --dart-define=API_BASE_URL=https://enzyxnova-backend.onrender.com
 
       - name: Upload GitHub Pages artifact
         if: github.event_name != 'pull_request'

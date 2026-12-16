@@ -49,6 +49,24 @@ jobs:
         with:
           channel: stable
           cache: true
+          
+      - name: Configure Maven Central for CI Gradle resolution
+        shell: bash
+        run: |
+          mkdir -p "$HOME/.gradle/init.d"
+          cat > "$HOME/.gradle/init.d/ci-maven-central.init.gradle" <<'EOF'
+          gradle.beforeSettings { settings ->
+              settings.pluginManagement.repositories {
+                  mavenCentral()
+              }
+          }
+          gradle.beforeProject { project ->
+              project.buildscript.repositories {
+                  mavenCentral()
+              }
+          }
+          EOF
+
       - run: flutter pub get
       - run: flutter build apk --debug
       - uses: actions/upload-artifact@v4
@@ -115,6 +133,24 @@ jobs:
         with:
           channel: stable
           cache: true
+          
+      - name: Configure Maven Central for CI Gradle resolution
+        shell: bash
+        run: |
+          mkdir -p "$HOME/.gradle/init.d"
+          cat > "$HOME/.gradle/init.d/ci-maven-central.init.gradle" <<'EOF'
+          gradle.beforeSettings { settings ->
+              settings.pluginManagement.repositories {
+                  mavenCentral()
+              }
+          }
+          gradle.beforeProject { project ->
+              project.buildscript.repositories {
+                  mavenCentral()
+              }
+          }
+          EOF
+
       - run: flutter pub get
       - run: flutter build apk --debug
       - uses: actions/setup-python@v5

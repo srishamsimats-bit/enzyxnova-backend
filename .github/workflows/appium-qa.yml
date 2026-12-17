@@ -1,0 +1,225 @@
+
+name: Appium QA
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  flutter-analysis:
+    name: Flutter static analysis
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+
+      - run: flutter pub get
+      - run: flutter analyze --no-fatal-infos
+
+  flutter-widget-tests:
+    name: Flutter widget tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+
+      - run: flutter pub get
+      - run: flutter test
+
+  android-build:
+    name: Android debug APK build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+
+      - name: Configure Maven Central and Gradle Plugin Portal for CI
+        shell: bash
+        run: |
+          mkdir -p "$HOME/.gradle/init.d"
+          cat > "$HOME/.gradle/init.d/ci-maven-central.init.gradle" <<'EOF'
+          gradle.beforeSettings { settings ->
+              settings.pluginManagement.repositories {
+                  gradlePluginPortal()
+                  mavenCentral()
+              }
+          }
+          gradle.beforeProject { project ->
+              project.buildscript.repositories {
+                  gradlePluginPortal()
+                  mavenCentral()
+              }
+          }
+          EOF
+
+      - run: flutter pub get
+      - run: flutter build apk --debug
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: enzyxnova-debug-apk
+          path: build/app/outputs/flutter-apk/app-debug.apk
+
+  backend-regression:
+    name: Backend regression tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+          cache: pip
+
+      - run: python -m pip install --upgrade pip
+      - run: pip install -r requirements.txt pytest
+      - run: python -m py_compile enzyxnova_app.py
+
+      - run: python -m pytest tests -v
+        env:
+          DATABASE_URL: sqlite://
+
+  mobile-test-discovery:
+    name: Mobile test discovery
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - run: python -m pip install -r mobile_automation/requirements.txt
+      - run: python -m pytest mobile_automation/tests --collect-only -q
+
+  android-package-validation:
+    name: Android package validation
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Verify Android package and activity
+        shell: pwsh
+        run: |
+          $gradle = Get-Content "android/app/build.gradle.kts" -Raw
+          $manifest = Get-Content "android/app/src/main/AndroidManifest.xml" -Raw
+
+          if ($gradle -notmatch 'applicationId\s*=\s*"com\.example\.enzyxnova"') {
+            throw "Android applicationId does not match expected package."
+          }
+
+          if ($manifest -notmatch 'MainActivity') {
+            throw "Android MainActivity declaration was not found."
+          }
+
+          Write-Host "Android package and activity checks passed."
+
+  appium-android-ui:
+    name: Appium Android emulator UI tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+
+      - name: Configure Maven Central and Gradle Plugin Portal for CI
+        shell: bash
+        run: |
+          mkdir -p "$HOME/.gradle/init.d"
+          cat > "$HOME/.gradle/init.d/ci-maven-central.init.gradle" <<'EOF'
+          gradle.beforeSettings { settings ->
+              settings.pluginManagement.repositories {
+                  gradlePluginPortal()
+                  mavenCentral()
+              }
+          }
+          gradle.beforeProject { project ->
+              project.buildscript.repositories {
+                  gradlePluginPortal()
+                  mavenCentral()
+              }
+          }
+          EOF
+
+      - run: flutter pub get
+      - run: flutter build apk --debug
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+          cache: pip
+          cache-dependency-path: mobile_automation/requirements.txt
+
+      - run: python -m pip install -r mobile_automation/requirements.txt
+
+      - name: Install Appium and Android driver
+        run: |
+          npm install --global appium
+          appium driver install uiautomator2
+
+      - name: Run tests on Android emulator
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 34
+          target: google_apis
+          arch: x86_64
+          profile: pixel_2
+          emulator-boot-timeout: 900
+          emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim
+          disable-animations: true
+          script: |
+            appium --address 127.0.0.1 --port 4723 > appium-server.log 2>&1 &
+
+            for i in $(seq 1 30); do
+              if curl --silent --fail http://127.0.0.1:4723/status > /dev/null; then
+                break
+              fi
+              sleep 2
+            done
+
+            curl --silent --fail http://127.0.0.1:4723/status
+
+            python -m pytest mobile_automation/tests -v --junitxml=mobile_automation/test-results.xml
+
+      - name: Upload Appium test results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: enzyxnova-appium-test-results
+          path: |
+            mobile_automation/test-results.xml
+            appium-server.log
+            mobile_automation/screenshots/
+          if-no-files-found: ignore

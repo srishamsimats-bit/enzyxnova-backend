@@ -98,10 +98,10 @@ jobs:
                           details = skipped.get("message", "") or (skipped.text or "")
                       elif failure is not None:
                           status = "FAIL"
-                          details = failure.get("message", "") + "\n" + (failure.text or "")
+                          details = (failure.get("message", "") or "") + "\n" + (failure.text or "")
                       elif error is not None:
                           status = "ERROR"
-                          details = error.get("message", "") + "\n" + (error.text or "")
+                          details = (error.get("message", "") or "") + "\n" + (error.text or "")
 
                       if system_out is not None and system_out.text:
                           details += "\n" + system_out.text
@@ -115,10 +115,10 @@ jobs:
                           "file": case.get("file", ""),
                           "time": case.get("time", ""),
                           "status": status,
-                          "details": details.strip()
+                          "details": details.strip()[:30000]
                       })
 
-              except ET.ParseError as exc:
+              except (ET.ParseError, OSError) as exc:
                   print("Could not parse pytest XML:", exc)
 
           passed = [t for t in tests if t["status"] == "PASS"]
@@ -146,7 +146,10 @@ jobs:
               ws.append(headers)
 
               for row in rows:
-                  ws.append(row)
+                  ws.append([
+                      str(value)[:30000] if value is not None else ""
+                      for value in row
+                  ])
 
               ws["A1"].font = Font(bold=True, size=16, color="147D78")
 
@@ -170,6 +173,12 @@ jobs:
 
               wb.save(os.path.join("backend-excel", filename))
 
+          if os.path.exists(log_file):
+              with open(log_file, encoding="utf-8", errors="replace") as f:
+                  log_text = f.read()
+          else:
+              log_text = "Backend test log was not generated."
+
           summary = [
               ["Backend compilation outcome", compile_outcome],
               ["Compilation exit code", compile_exit],
@@ -179,16 +188,9 @@ jobs:
               ["Passed tests", len(passed)],
               ["Failed or errored tests", len(failed)],
               ["Skipped tests", len(skipped)],
-              ["JUnit XML available", os.path.exists(xml_file)]
+              ["JUnit XML available", os.path.exists(xml_file)],
+              ["Backend test execution log", log_text[:30000]]
           ]
-
-          if os.path.exists(log_file):
-              with open(log_file, encoding="utf-8", errors="replace") as f:
-                  log_text = f.read()
-          else:
-              log_text = "Backend test log was not generated."
-
-          summary.append(["Backend test execution log", log_text])
 
           create_report(
               "01_Backend_CI_Summary.xlsx",

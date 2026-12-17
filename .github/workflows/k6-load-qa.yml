@@ -1,3 +1,4 @@
+
 name: K6 Load QA
 
 on:
@@ -7,21 +8,259 @@ on:
     branches: [main]
   workflow_dispatch:
 
-permissions:
-  contents: read
-
 jobs:
-  backend-health-load:
-    name: Controlled backend health load test
+  k6-load-tests:
+    name: Backend Load Testing and Excel Reports
     runs-on: ubuntu-latest
+
     steps:
-      - name: Check out repository
+      - name: Checkout repository
         uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Install Excel report generator
+        run: python -m pip install openpyxl
 
       - name: Set up k6
         uses: grafana/setup-k6-action@v1
 
-      - name: Run five K6 health checks
+      - name: Prepare report directory
+        run: mkdir -p k6-excel
+
+      - name: Run k6 backend health load test
+        id: k6_test
+        continue-on-error: true
         env:
           BASE_URL: https://enzyxnova-backend.onrender.com
-        run: k6 run qa-tests/k6-health-test.js
+        run: |
+          set +e
+          k6 run --summary-export=k6-excel/k6-summary.json qa-tests/k6-health-test.js 2>&1 | tee k6-excel/k6-test-log.txt
+          result=${PIPESTATUS[0]}
+          echo "exit_code=$result" >> "$GITHUB_OUTPUT"
+          exit "$result"
+
+      - name: Generate five K6 Excel reports
+        if: always()
+        env:
+          TEST_OUTCOME: ${{ steps.k6_test.outcome }}
+          TEST_EXIT_CODE: ${{ steps.k6_test.outputs.exit_code }}
+          GITHUB_RUN_NUMBER: ${{ github.run_number }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+        run: |
+          python - <<'PY'
+          import json
+          import os
+          from datetime import datetime, timezone
+          from openpyxl import Workbook
+          from openpyxl.styles import Font, PatternFill, Alignment
+          from openpyxl.utils import get_column_letter
+
+          os.makedirs("k6-excel", exist_ok=True)
+
+          summary_file = "k6-excel/k6-summary.json"
+          log_file = "k6-excel/k6-test-log.txt"
+
+          summary_data = {}
+
+          if os.path.exists(summary_file):
+              try:
+                  with open(summary_file, encoding="utf-8") as f:
+                      summary_data = json.load(f)
+              except (json.JSONDecodeError, OSError) as exc:
+                  print("Could not read k6 summary:", exc)
+
+          metrics = summary_data.get("metrics", {})
+          test_outcome = os.getenv("TEST_OUTCOME", "unknown")
+          test_exit = os.getenv("TEST_EXIT_CODE", "not recorded")
+          timestamp = datetime.now(timezone.utc).isoformat()
+
+          metric_rows = []
+
+          for metric_name, metric_data in metrics.items():
+              values = metric_data.get("values", {})
+              metric_rows.append([
+                  metric_name,
+                  values.get("count", ""),
+                  values.get("rate", ""),
+                  values.get("avg", ""),
+                  values.get("min", ""),
+                  values.get("med", ""),
+                  values.get("max", ""),
+                  values.get("p(90)", ""),
+                  values.get("p(95)", ""),
+                  values.get("value", "")
+              ])
+
+          log_text = ""
+          if os.path.exists(log_file):
+              with open(log_file, encoding="utf-8", errors="replace") as f:
+                  log_text = f.read()
+
+          def create_report(filename, title, headers, rows):
+              wb = Workbook()
+              ws = wb.active
+              ws.title = "Report"
+
+              ws.append([title])
+              ws.append(["Generated UTC", timestamp])
+              ws.append(["Repository", os.getenv("GITHUB_REPOSITORY", "")])
+              ws.append(["Workflow", "K6 Load QA"])
+              ws.append(["Run number", os.getenv("GITHUB_RUN_NUMBER", "")])
+              ws.append(["K6 test outcome", test_outcome])
+              ws.append(["K6 exit code", test_exit])
+              ws.append([])
+              ws.append(headers)
+
+              for row in rows:
+                  ws.append(row)
+
+              ws["A1"].font = Font(bold=True, size=16, color="147D78")
+
+              header_row = 9
+              for cell in ws[header_row]:
+                  cell.font = Font(bold=True, color="FFFFFF")
+                  cell.fill = PatternFill("solid", fgColor="147D78")
+
+              ws.freeze_panes = "A10"
+              ws.auto_filter.ref = (
+                  f"A{header_row}:{get_column_letter(len(headers))}{max(header_row, ws.max_row)}"
+              )
+
+              for column in ws.columns:
+                  letter = get_column_letter(column[0].column)
+                  width = max(len(str(c.value or "")) for c in column)
+                  ws.column_dimensions[letter].width = min(max(width + 3, 15), 65)
+
+              for row in ws.iter_rows():
+                  for cell in row:
+                      cell.alignment = Alignment(vertical="top", wrap_text=True)
+
+              wb.save(os.path.join("k6-excel", filename))
+
+          summary_rows = [
+              ["K6 test outcome", test_outcome],
+              ["K6 exit code", test_exit],
+              ["Metrics collected", len(metric_rows)],
+              ["Summary JSON available", os.path.exists(summary_file)],
+              ["Load test log available", os.path.exists(log_file)]
+          ]
+
+          create_report(
+              "01_K6_Load_Summary.xlsx",
+              "ENZYXNOVA K6 LOAD TEST SUMMARY",
+              ["Metric", "Value"],
+              summary_rows
+          )
+
+          metric_headers = [
+              "Metric", "Count", "Rate", "Average",
+              "Minimum", "Median", "Maximum",
+              "P90", "P95", "Value"
+          ]
+
+          create_report(
+              "02_K6_Performance_Metrics.xlsx",
+              "K6 PERFORMANCE METRICS",
+              metric_headers,
+              metric_rows
+          )
+
+          request_rows = [
+              row for row in metric_rows
+              if any(term in row[0].lower() for term in ["http_req", "http_reqs"])
+          ]
+
+          create_report(
+              "03_K6_HTTP_Results.xlsx",
+              "K6 HTTP REQUEST RESULTS",
+              metric_headers,
+              request_rows
+          )
+
+          timing_rows = [
+              row for row in metric_rows
+              if any(term in row[0].lower() for term in ["duration", "waiting", "connecting", "blocked", "sending", "receiving"])
+          ]
+
+          create_report(
+              "04_K6_Response_Timings.xlsx",
+              "K6 RESPONSE TIME ANALYSIS",
+              metric_headers,
+              timing_rows
+          )
+
+          error_rows = [
+              row for row in metric_rows
+              if any(term in row[0].lower() for term in ["fail", "error", "check"])
+          ]
+
+          create_report(
+              "05_K6_Error_Check_Evidence.xlsx",
+              "K6 ERROR AND CHECK EVIDENCE",
+              metric_headers,
+              error_rows
+          )
+
+          print("Generated five K6 Excel reports.")
+          print("Metrics collected:", len(metric_rows))
+          print("HTTP metrics:", len(request_rows))
+          print("Timing metrics:", len(timing_rows))
+          print("Error/check metrics:", len(error_rows))
+          PY
+
+      - name: Upload Excel 1 - K6 Summary
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: k6-load-summary
+          path: k6-excel/01_K6_Load_Summary.xlsx
+          if-no-files-found: error
+          retention-days: 90
+
+      - name: Upload Excel 2 - Performance Metrics
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: k6-performance-metrics
+          path: k6-excel/02_K6_Performance_Metrics.xlsx
+          if-no-files-found: error
+          retention-days: 90
+
+      - name: Upload Excel 3 - HTTP Results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: k6-http-results
+          path: k6-excel/03_K6_HTTP_Results.xlsx
+          if-no-files-found: error
+          retention-days: 90
+
+      - name: Upload Excel 4 - Response Timings
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: k6-response-timings
+          path: k6-excel/04_K6_Response_Timings.xlsx
+          if-no-files-found: error
+          retention-days: 90
+
+      - name: Upload Excel 5 - Error Evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: k6-error-evidence
+          path: k6-excel/05_K6_Error_Check_Evidence.xlsx
+          if-no-files-found: error
+          retention-days: 90
+
+      - name: Enforce original K6 test result
+        if: always()
+        run: |
+          if [ "${{ steps.k6_test.outcome }}" != "success" ]; then
+            echo "K6 load test failed."
+            exit 1
+          fi

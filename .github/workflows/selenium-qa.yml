@@ -8,8 +8,11 @@ on:
     branches: [main]
   workflow_dispatch:
 
+permissions:
+  contents: read
+
 jobs:
-  selenium-tests:
+  flutter-web-browser:
     name: Selenium Browser Tests and Excel Reports
     runs-on: ubuntu-latest
 
@@ -40,40 +43,58 @@ jobs:
         id: web_build
         continue-on-error: true
         run: |
-          flutter build web --release
+          mkdir -p selenium-excel
+          set +e
+          flutter build web --release \
+            --base-href "/" \
+            --dart-define=API_BASE_URL=https://enzyxnova-backend.onrender.com \
+            2>&1 | tee selenium-excel/web-build-log.txt
+          result=${PIPESTATUS[0]}
+          echo "exit_code=$result" >> "$GITHUB_OUTPUT"
+          exit "$result"
 
       - name: Set up Chrome
         uses: browser-actions/setup-chrome@v1
 
       - name: Start Flutter web server
+        id: web_server
         if: always()
+        continue-on-error: true
         run: |
           mkdir -p selenium-excel
-          if [ -d build/web ]; then
-            python -m http.server 8080 --directory build/web > selenium-excel/web-server.log 2>&1 &
-            echo $! > selenium-excel/server.pid
-            for i in $(seq 1 30); do
-              if curl -fsS http://127.0.0.1:8080/ > /dev/null; then
-                echo "Flutter web server is ready."
-                exit 0
-              fi
-              sleep 2
-            done
-            echo "Flutter web server did not become ready."
-            exit 1
-          else
+          if [ ! -d build/web ]; then
             echo "Flutter web build directory is missing."
             exit 1
           fi
 
+          nohup python3 -m http.server 8080 \
+            --directory build/web \
+            > selenium-excel/web-server.log 2>&1 &
+          echo $! > selenium-excel/server.pid
+
+          for i in $(seq 1 30); do
+            if curl --silent --fail http://127.0.0.1:8080/ > /dev/null; then
+              echo "Flutter web server is ready."
+              exit 0
+            fi
+            sleep 2
+          done
+
+          echo "Flutter web server did not become ready."
+          exit 1
+
       - name: Run Selenium browser tests
         id: selenium_tests
+        if: always()
         continue-on-error: true
         env:
-          BASE_URL: http://127.0.0.1:8080
+          ENZYXNOVA_TEST_URL: http://127.0.0.1:8080/
         run: |
+          mkdir -p selenium-excel
           set +e
-          python -m pytest qa-tests/test_selenium.py -v --junitxml=selenium-excel/selenium-results.xml 2>&1 | tee selenium-excel/selenium-test-log.txt
+          python -m pytest qa-tests/test_selenium.py -v \
+            --junitxml=selenium-excel/selenium-results.xml \
+            2>&1 | tee selenium-excel/selenium-test-log.txt
           result=${PIPESTATUS[0]}
           echo "exit_code=$result" >> "$GITHUB_OUTPUT"
           exit "$result"
@@ -82,186 +103,105 @@ jobs:
         if: always()
         env:
           BUILD_OUTCOME: ${{ steps.web_build.outcome }}
+          SERVER_OUTCOME: ${{ steps.web_server.outcome }}
           TEST_OUTCOME: ${{ steps.selenium_tests.outcome }}
-          BUILD_EXIT_CODE: ${{ steps.web_build.outputs.exit_code }}
-          TEST_EXIT_CODE: ${{ steps.selenium_tests.outputs.exit_code }}
-          GITHUB_RUN_NUMBER: ${{ github.run_number }}
-          GITHUB_REPOSITORY: ${{ github.repository }}
+          BUILD_EXIT: ${{ steps.web_build.outputs.exit_code }}
+          TEST_EXIT: ${{ steps.selenium_tests.outputs.exit_code }}
+          RUN_NUMBER: ${{ github.run_number }}
+          REPOSITORY: ${{ github.repository }}
         run: |
           python - <<'PY'
-          import os
-          import xml.etree.ElementTree as ET
+          import os, xml.etree.ElementTree as ET
           from datetime import datetime, timezone
           from openpyxl import Workbook
           from openpyxl.styles import Font, PatternFill, Alignment
           from openpyxl.utils import get_column_letter
 
           os.makedirs("selenium-excel", exist_ok=True)
-
-          xml_file = "selenium-excel/selenium-results.xml"
-          log_file = "selenium-excel/selenium-test-log.txt"
-
           tests = []
+          xml_path = "selenium-excel/selenium-results.xml"
 
-          if os.path.exists(xml_file):
+          if os.path.exists(xml_path):
               try:
-                  root = ET.parse(xml_file).getroot()
-
-                  for case in root.iter("testcase"):
-                      status = "PASS"
-                      details = ""
-
-                      failure = case.find("failure")
-                      error = case.find("error")
-                      skipped = case.find("skipped")
-
+                  root = ET.parse(xml_path).getroot()
+                  for c in root.iter("testcase"):
+                      failure, error, skipped = c.find("failure"), c.find("error"), c.find("skipped")
+                      status, details = "PASS", ""
                       if skipped is not None:
-                          status = "SKIPPED"
-                          details = skipped.get("message", "") or (skipped.text or "")
+                          status, details = "SKIPPED", skipped.get("message", "") or (skipped.text or "")
                       elif failure is not None:
-                          status = "FAIL"
-                          details = failure.get("message", "") + "\n" + (failure.text or "")
+                          status, details = "FAIL", (failure.get("message", "") + "\n" + (failure.text or ""))
                       elif error is not None:
-                          status = "ERROR"
-                          details = error.get("message", "") + "\n" + (error.text or "")
+                          status, details = "ERROR", (error.get("message", "") + "\n" + (error.text or ""))
+                      tests.append([
+                          c.get("name", ""), c.get("classname", ""),
+                          c.get("file", ""), c.get("time", ""),
+                          status, details.strip()
+                      ])
+              except ET.ParseError as e:
+                  print("JUnit XML parsing error:", e)
 
-                      tests.append({
-                          "name": case.get("name", "Unknown test"),
-                          "class": case.get("classname", ""),
-                          "file": case.get("file", ""),
-                          "duration": case.get("time", ""),
-                          "status": status,
-                          "details": details.strip()
-                      })
-
-              except ET.ParseError as exc:
-                  print("JUnit XML parsing error:", exc)
-
-          passed = [t for t in tests if t["status"] == "PASS"]
-          failed = [t for t in tests if t["status"] in ("FAIL", "ERROR")]
-          skipped = [t for t in tests if t["status"] == "SKIPPED"]
-
-          build_outcome = os.getenv("BUILD_OUTCOME", "unknown")
-          test_outcome = os.getenv("TEST_OUTCOME", "unknown")
-          build_exit = os.getenv("BUILD_EXIT_CODE", "not recorded")
-          test_exit = os.getenv("TEST_EXIT_CODE", "not recorded")
-
+          passed = [x for x in tests if x[4] == "PASS"]
+          failed = [x for x in tests if x[4] in ("FAIL", "ERROR")]
+          skipped = [x for x in tests if x[4] == "SKIPPED"]
           timestamp = datetime.now(timezone.utc).isoformat()
 
-          def create_report(filename, title, headers, rows):
+          def report(filename, title, headers, rows):
               wb = Workbook()
               ws = wb.active
               ws.title = "Report"
-
               ws.append([title])
               ws.append(["Generated UTC", timestamp])
-              ws.append(["Repository", os.getenv("GITHUB_REPOSITORY", "")])
+              ws.append(["Repository", os.getenv("REPOSITORY", "")])
               ws.append(["Workflow", "Selenium QA"])
-              ws.append(["Run number", os.getenv("GITHUB_RUN_NUMBER", "")])
+              ws.append(["Run number", os.getenv("RUN_NUMBER", "")])
               ws.append([])
               ws.append(headers)
-
-              for row in rows:
-                  ws.append(row)
-
+              for r in rows:
+                  ws.append([str(v)[:30000] if v is not None else "" for v in r])
               ws["A1"].font = Font(bold=True, size=16, color="147D78")
-
               for cell in ws[7]:
                   cell.font = Font(bold=True, color="FFFFFF")
                   cell.fill = PatternFill("solid", fgColor="147D78")
-
               ws.freeze_panes = "A8"
-              ws.auto_filter.ref = (
-                  f"A7:{get_column_letter(len(headers))}{max(7, ws.max_row)}"
-              )
-
-              for column in ws.columns:
-                  letter = get_column_letter(column[0].column)
-                  width = max(len(str(c.value or "")) for c in column)
-                  ws.column_dimensions[letter].width = min(max(width + 3, 15), 65)
-
+              ws.auto_filter.ref = f"A7:{get_column_letter(len(headers))}{max(7, ws.max_row)}"
+              for col in ws.columns:
+                  letter = get_column_letter(col[0].column)
+                  width = max(len(str(c.value or "")) for c in col)
+                  ws.column_dimensions[letter].width = min(max(width + 2, 15), 60)
               for row in ws.iter_rows():
                   for cell in row:
                       cell.alignment = Alignment(vertical="top", wrap_text=True)
-
-              wb.save(os.path.join("selenium-excel", filename))
+              wb.save("selenium-excel/" + filename)
 
           summary = [
-              ["Flutter web build outcome", build_outcome],
-              ["Flutter web build exit code", build_exit],
-              ["Selenium test outcome", test_outcome],
-              ["Selenium test exit code", test_exit],
-              ["Discovered test cases", len(tests)],
-              ["Passed tests", len(passed)],
-              ["Failed or errored tests", len(failed)],
-              ["Skipped tests", len(skipped)],
-              ["JUnit XML available", os.path.exists(xml_file)]
+              ["Web build outcome", os.getenv("BUILD_OUTCOME", "unknown")],
+              ["Web build exit code", os.getenv("BUILD_EXIT", "not recorded")],
+              ["Web server outcome", os.getenv("SERVER_OUTCOME", "unknown")],
+              ["Selenium outcome", os.getenv("TEST_OUTCOME", "unknown")],
+              ["Selenium exit code", os.getenv("TEST_EXIT", "not recorded")],
+              ["Test cases discovered", len(tests)],
+              ["Passed", len(passed)],
+              ["Failed/errors", len(failed)],
+              ["Skipped", len(skipped)],
+              ["JUnit XML available", os.path.exists(xml_path)]
           ]
 
-          if os.path.exists(log_file):
-              with open(log_file, encoding="utf-8", errors="replace") as f:
-                  log_text = f.read()
-          else:
-              log_text = "Selenium test log was not generated."
+          log_path = "selenium-excel/selenium-test-log.txt"
+          if os.path.exists(log_path):
+              with open(log_path, encoding="utf-8", errors="replace") as f:
+                  summary.append(["Test execution log", f.read()])
 
-          summary.append(["Selenium execution log", log_text])
-
-          headers = [
-              "Test Name", "Test Class", "Test File",
-              "Duration (seconds)", "Status", "Details"
-          ]
-
-          def rows(items):
-              return [
-                  [
-                      t["name"], t["class"], t["file"],
-                      t["duration"], t["status"], t["details"]
-                  ]
-                  for t in items
-              ]
-
-          create_report(
-              "01_Selenium_CI_Summary.xlsx",
-              "ENZYXNOVA SELENIUM QA SUMMARY",
-              ["Metric", "Value"],
-              summary
-          )
-
-          create_report(
-              "02_Selenium_Test_Cases.xlsx",
-              "SELENIUM INDIVIDUAL TEST CASES",
-              headers,
-              rows(tests)
-          )
-
-          create_report(
-              "03_Selenium_Pass_Results.xlsx",
-              "SELENIUM PASSED TESTS",
-              headers,
-              rows(passed)
-          )
-
-          create_report(
-              "04_Selenium_Fail_Skipped.xlsx",
-              "SELENIUM FAILED AND SKIPPED TESTS",
-              headers,
-              rows(failed + skipped)
-          )
-
-          create_report(
-              "05_Selenium_Test_Evidence.xlsx",
-              "SELENIUM DETAILED TEST EVIDENCE",
-              headers,
-              rows(tests)
-          )
-
-          print("Generated five Selenium Excel reports.")
-          print("Passed:", len(passed))
-          print("Failed/errors:", len(failed))
-          print("Skipped:", len(skipped))
+          headers = ["Test Name", "Test Class", "Test File", "Duration (seconds)", "Status", "Details"]
+          report("01_Selenium_CI_Summary.xlsx", "SELENIUM QA SUMMARY", ["Metric", "Value"], summary)
+          report("02_Selenium_Test_Cases.xlsx", "SELENIUM TEST CASES", headers, tests)
+          report("03_Selenium_Pass_Results.xlsx", "SELENIUM PASSED TESTS", headers, passed)
+          report("04_Selenium_Fail_Skipped.xlsx", "SELENIUM FAILED AND SKIPPED TESTS", headers, failed + skipped)
+          report("05_Selenium_Test_Evidence.xlsx", "SELENIUM TEST EVIDENCE", headers, tests)
+          print("Five Selenium Excel reports generated.")
           PY
 
-      - name: Upload Excel 1 - Selenium Summary
+      - name: Upload Excel 1 - Summary
         if: always()
         uses: actions/upload-artifact@v4
         with:
@@ -306,14 +246,26 @@ jobs:
           if-no-files-found: error
           retention-days: 90
 
-      - name: Enforce original Selenium results
+      - name: Preserve original Selenium XML artifact
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: selenium-test-results
+          path: selenium-excel/selenium-results.xml
+          if-no-files-found: ignore
+          retention-days: 90
+
+      - name: Enforce original Selenium checks
         if: always()
         run: |
           if [ "${{ steps.web_build.outcome }}" != "success" ]; then
             echo "Flutter web build failed."
             exit 1
           fi
-
+          if [ "${{ steps.web_server.outcome }}" != "success" ]; then
+            echo "Flutter web server failed."
+            exit 1
+          fi
           if [ "${{ steps.selenium_tests.outcome }}" != "success" ]; then
             echo "Selenium tests failed."
             exit 1

@@ -79,48 +79,82 @@ jobs:
 
           os.makedirs("flutter-excel", exist_ok=True)
 
-          events = []
-          path = "flutter-excel/flutter-test-events.json"
+          event_path = "flutter-excel/flutter-test-events.json"
+          error_path = "flutter-excel/flutter-test-errors.txt"
+          analysis_path = "flutter-excel/flutter-analysis.txt"
 
-          if os.path.exists(path):
-              with open(path, encoding="utf-8", errors="replace") as f:
-                  for line in f:
+          events = []
+          parse_errors = []
+
+          if os.path.exists(event_path):
+              with open(event_path, encoding="utf-8", errors="replace") as f:
+                  for line_number, line in enumerate(f, 1):
                       try:
-                          events.append(json.loads(line))
-                      except json.JSONDecodeError:
-                          pass
+                          item = json.loads(line)
+                          if isinstance(item, dict):
+                              events.append(item)
+                          elif isinstance(item, list):
+                              events.extend(
+                                  entry for entry in item
+                                  if isinstance(entry, dict)
+                              )
+                          else:
+                              parse_errors.append(
+                                  f"Line {line_number}: ignored JSON type "
+                                  f"{type(item).__name__}"
+                              )
+                      except json.JSONDecodeError as exc:
+                          parse_errors.append(
+                              f"Line {line_number}: {exc}"
+                          )
 
           tests = {}
+          global_errors = []
 
           for event in events:
               kind = event.get("type")
               tid = event.get("testID")
 
               if kind == "testStart" and tid is not None:
-                  tests[tid] = {
-                      "id": tid,
-                      "name": event.get("test", "Unknown"),
-                      "suite": event.get("suiteID", ""),
+                  tests[str(tid)] = {
+                      "id": str(tid),
+                      "name": str(event.get("test", "Unknown")),
+                      "suite": str(event.get("suiteID", "")),
                       "status": "RUNNING",
                       "details": ""
                   }
 
-              elif kind == "testDone" and tid in tests:
-                  if event.get("skipped"):
-                      tests[tid]["status"] = "SKIPPED"
-                  elif event.get("result") == "success":
-                      tests[tid]["status"] = "PASS"
-                  else:
-                      tests[tid]["status"] = "FAIL"
+              elif kind == "testDone" and tid is not None:
+                  key = str(tid)
+                  if key in tests:
+                      if event.get("skipped"):
+                          tests[key]["status"] = "SKIPPED"
+                      elif event.get("result") == "success":
+                          tests[key]["status"] = "PASS"
+                      else:
+                          tests[key]["status"] = "FAIL"
 
               elif kind == "error":
                   message = str(event.get("error", ""))
-                  if tid in tests:
-                      tests[tid]["status"] = "FAIL"
-                      tests[tid]["details"] += message + "\n"
+                  key = str(tid) if tid is not None else None
 
-              elif kind == "print" and tid in tests:
-                  tests[tid]["details"] += str(event.get("message", "")) + "\n"
+                  if key and key in tests:
+                      tests[key]["status"] = "FAIL"
+                      tests[key]["details"] += message + "\n"
+                  else:
+                      global_errors.append(message)
+
+              elif kind == "print":
+                  message = str(event.get("message", ""))
+                  key = str(tid) if tid is not None else None
+
+                  if key and key in tests:
+                      tests[key]["details"] += message + "\n"
+
+              elif kind == "test":
+                  # Preserve test metadata events without assuming
+                  # every event is a dictionary or a test result.
+                  continue
 
           results = list(tests.values())
           passed = [x for x in results if x["status"] == "PASS"]
@@ -128,19 +162,14 @@ jobs:
           skipped = [x for x in results if x["status"] == "SKIPPED"]
           unfinished = [x for x in results if x["status"] == "RUNNING"]
 
-          error_path = "flutter-excel/flutter-test-errors.txt"
-          errors = ""
+          def read_text(path):
+              if not os.path.exists(path):
+                  return ""
+              with open(path, encoding="utf-8", errors="replace") as f:
+                  return f.read()
 
-          if os.path.exists(error_path):
-              with open(error_path, encoding="utf-8", errors="replace") as f:
-                  errors = f.read()
-
-          analysis_path = "flutter-excel/flutter-analysis.txt"
-          analysis_log = ""
-
-          if os.path.exists(analysis_path):
-              with open(analysis_path, encoding="utf-8", errors="replace") as f:
-                  analysis_log = f.read()
+          errors = read_text(error_path)
+          analysis_log = read_text(analysis_path)
 
           timestamp = datetime.now(timezone.utc).isoformat()
 
@@ -176,12 +205,18 @@ jobs:
 
               for column in ws.columns:
                   letter = get_column_letter(column[0].column)
-                  width = max(len(str(cell.value or "")) for cell in column)
-                  ws.column_dimensions[letter].width = min(max(width + 2, 15), 60)
+                  width = max(
+                      len(str(cell.value or "")) for cell in column
+                  )
+                  ws.column_dimensions[letter].width = min(
+                      max(width + 2, 15), 60
+                  )
 
               for row in ws.iter_rows():
                   for cell in row:
-                      cell.alignment = Alignment(vertical="top", wrap_text=True)
+                      cell.alignment = Alignment(
+                          vertical="top", wrap_text=True
+                      )
 
               wb.save("flutter-excel/" + filename)
 
@@ -196,16 +231,24 @@ jobs:
               ["Failed", len(failed)],
               ["Skipped", len(skipped)],
               ["Unfinished", len(unfinished)],
-              ["Test event file available", os.path.exists(path)],
+              ["Test event file available", os.path.exists(event_path)],
+              ["JSON parsing warnings", "\n".join(parse_errors)[:30000]],
+              ["Unmatched test errors", "\n".join(global_errors)[:30000]],
               ["Flutter analysis output", analysis_log[:30000]],
               ["Flutter test error output", errors[:30000]]
           ]
 
           headers = ["Test ID", "Test Name", "Suite ID", "Status", "Details"]
 
-          def rows(items):
+          def make_rows(items):
               return [
-                  [x["id"], x["name"], x["suite"], x["status"], x["details"]]
+                  [
+                      x["id"],
+                      x["name"],
+                      x["suite"],
+                      x["status"],
+                      x["details"]
+                  ]
                   for x in items
               ]
 
@@ -220,35 +263,49 @@ jobs:
               "02_Flutter_Test_Cases.xlsx",
               "FLUTTER TEST CASES",
               headers,
-              rows(results)
+              make_rows(results)
           )
 
           report(
               "03_Flutter_Pass_Results.xlsx",
               "FLUTTER PASSED TESTS",
               headers,
-              rows(passed)
+              make_rows(passed)
           )
 
           report(
               "04_Flutter_Fail_Skipped.xlsx",
               "FLUTTER FAILED AND SKIPPED TESTS",
               headers,
-              rows(failed + skipped + unfinished)
+              make_rows(failed + skipped + unfinished)
           )
 
           report(
               "05_Flutter_Test_Evidence.xlsx",
               "FLUTTER TEST EVIDENCE",
               headers,
-              rows(results)
+              make_rows(results)
           )
 
-          print("Five Flutter Excel reports generated.")
+          expected = [
+              "01_Flutter_CI_Summary.xlsx",
+              "02_Flutter_Test_Cases.xlsx",
+              "03_Flutter_Pass_Results.xlsx",
+              "04_Flutter_Fail_Skipped.xlsx",
+              "05_Flutter_Test_Evidence.xlsx"
+          ]
+
+          for filename in expected:
+              full_path = os.path.join("flutter-excel", filename)
+              if not os.path.isfile(full_path):
+                  raise RuntimeError("Excel report missing: " + filename)
+
+          print("Five Flutter Excel reports generated successfully.")
           print("Passed:", len(passed))
           print("Failed:", len(failed))
           print("Skipped:", len(skipped))
           print("Unfinished:", len(unfinished))
+          print("JSON parsing warnings:", len(parse_errors))
           PY
 
       - name: Upload Excel 1 - Summary

@@ -1,3 +1,4 @@
+
 name: Selenium QA
 
 on:
@@ -7,15 +8,13 @@ on:
     branches: [main]
   workflow_dispatch:
 
-permissions:
-  contents: read
-
 jobs:
-  flutter-web-browser:
-    name: Five Selenium browser tests
+  selenium-tests:
+    name: Selenium Browser Tests and Excel Reports
     runs-on: ubuntu-latest
+
     steps:
-      - name: Check out repository
+      - name: Checkout repository
         uses: actions/checkout@v4
 
       - name: Set up Flutter
@@ -24,45 +23,298 @@ jobs:
           channel: stable
           cache: true
 
-      - name: Build Flutter web application
-        run: |
-          flutter pub get
-          flutter build web --release \
-            --base-href "/" \
-            --dart-define=API_BASE_URL=https://enzyxnova-backend.onrender.com
-
-      - name: Set up Chrome
-        uses: browser-actions/setup-chrome@v1
-
-      - name: Set up Python and Selenium
+      - name: Set up Python
         uses: actions/setup-python@v5
         with:
           python-version: '3.11'
 
-      - name: Install Selenium and pytest
-        run: python -m pip install selenium pytest
-
-      - name: Serve the built website
+      - name: Install report dependencies
         run: |
-          nohup python3 -m http.server 8080 \
-            --directory build/web > /tmp/enzyxnova-web.log 2>&1 &
-          for i in $(seq 1 30); do
-            if curl --silent --fail http://127.0.0.1:8080/ > /dev/null; then
-              break
-            fi
-            sleep 2
-          done
-          curl --fail http://127.0.0.1:8080/ > /dev/null
+          python -m pip install --upgrade pip
+          python -m pip install openpyxl selenium pytest
 
-      - name: Run five Selenium browser tests
+      - name: Install Flutter dependencies
+        run: flutter pub get
+
+      - name: Build Flutter web application
+        id: web_build
+        continue-on-error: true
+        run: |
+          flutter build web --release
+
+      - name: Set up Chrome
+        uses: browser-actions/setup-chrome@v1
+
+      - name: Start Flutter web server
+        if: always()
+        run: |
+          mkdir -p selenium-excel
+          if [ -d build/web ]; then
+            python -m http.server 8080 --directory build/web > selenium-excel/web-server.log 2>&1 &
+            echo $! > selenium-excel/server.pid
+            for i in $(seq 1 30); do
+              if curl -fsS http://127.0.0.1:8080/ > /dev/null; then
+                echo "Flutter web server is ready."
+                exit 0
+              fi
+              sleep 2
+            done
+            echo "Flutter web server did not become ready."
+            exit 1
+          else
+            echo "Flutter web build directory is missing."
+            exit 1
+          fi
+
+      - name: Run Selenium browser tests
+        id: selenium_tests
+        continue-on-error: true
         env:
-          ENZYXNOVA_TEST_URL: http://127.0.0.1:8080/
-        run: python -m pytest qa-tests/test_selenium.py -v --junitxml=selenium-results.xml
+          BASE_URL: http://127.0.0.1:8080
+        run: |
+          set +e
+          python -m pytest qa-tests/test_selenium.py -v --junitxml=selenium-excel/selenium-results.xml 2>&1 | tee selenium-excel/selenium-test-log.txt
+          result=${PIPESTATUS[0]}
+          echo "exit_code=$result" >> "$GITHUB_OUTPUT"
+          exit "$result"
 
-      - name: Upload Selenium test results
+      - name: Generate five Selenium Excel reports
+        if: always()
+        env:
+          BUILD_OUTCOME: ${{ steps.web_build.outcome }}
+          TEST_OUTCOME: ${{ steps.selenium_tests.outcome }}
+          BUILD_EXIT_CODE: ${{ steps.web_build.outputs.exit_code }}
+          TEST_EXIT_CODE: ${{ steps.selenium_tests.outputs.exit_code }}
+          GITHUB_RUN_NUMBER: ${{ github.run_number }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+        run: |
+          python - <<'PY'
+          import os
+          import xml.etree.ElementTree as ET
+          from datetime import datetime, timezone
+          from openpyxl import Workbook
+          from openpyxl.styles import Font, PatternFill, Alignment
+          from openpyxl.utils import get_column_letter
+
+          os.makedirs("selenium-excel", exist_ok=True)
+
+          xml_file = "selenium-excel/selenium-results.xml"
+          log_file = "selenium-excel/selenium-test-log.txt"
+
+          tests = []
+
+          if os.path.exists(xml_file):
+              try:
+                  root = ET.parse(xml_file).getroot()
+
+                  for case in root.iter("testcase"):
+                      status = "PASS"
+                      details = ""
+
+                      failure = case.find("failure")
+                      error = case.find("error")
+                      skipped = case.find("skipped")
+
+                      if skipped is not None:
+                          status = "SKIPPED"
+                          details = skipped.get("message", "") or (skipped.text or "")
+                      elif failure is not None:
+                          status = "FAIL"
+                          details = failure.get("message", "") + "\n" + (failure.text or "")
+                      elif error is not None:
+                          status = "ERROR"
+                          details = error.get("message", "") + "\n" + (error.text or "")
+
+                      tests.append({
+                          "name": case.get("name", "Unknown test"),
+                          "class": case.get("classname", ""),
+                          "file": case.get("file", ""),
+                          "duration": case.get("time", ""),
+                          "status": status,
+                          "details": details.strip()
+                      })
+
+              except ET.ParseError as exc:
+                  print("JUnit XML parsing error:", exc)
+
+          passed = [t for t in tests if t["status"] == "PASS"]
+          failed = [t for t in tests if t["status"] in ("FAIL", "ERROR")]
+          skipped = [t for t in tests if t["status"] == "SKIPPED"]
+
+          build_outcome = os.getenv("BUILD_OUTCOME", "unknown")
+          test_outcome = os.getenv("TEST_OUTCOME", "unknown")
+          build_exit = os.getenv("BUILD_EXIT_CODE", "not recorded")
+          test_exit = os.getenv("TEST_EXIT_CODE", "not recorded")
+
+          timestamp = datetime.now(timezone.utc).isoformat()
+
+          def create_report(filename, title, headers, rows):
+              wb = Workbook()
+              ws = wb.active
+              ws.title = "Report"
+
+              ws.append([title])
+              ws.append(["Generated UTC", timestamp])
+              ws.append(["Repository", os.getenv("GITHUB_REPOSITORY", "")])
+              ws.append(["Workflow", "Selenium QA"])
+              ws.append(["Run number", os.getenv("GITHUB_RUN_NUMBER", "")])
+              ws.append([])
+              ws.append(headers)
+
+              for row in rows:
+                  ws.append(row)
+
+              ws["A1"].font = Font(bold=True, size=16, color="147D78")
+
+              for cell in ws[7]:
+                  cell.font = Font(bold=True, color="FFFFFF")
+                  cell.fill = PatternFill("solid", fgColor="147D78")
+
+              ws.freeze_panes = "A8"
+              ws.auto_filter.ref = (
+                  f"A7:{get_column_letter(len(headers))}{max(7, ws.max_row)}"
+              )
+
+              for column in ws.columns:
+                  letter = get_column_letter(column[0].column)
+                  width = max(len(str(c.value or "")) for c in column)
+                  ws.column_dimensions[letter].width = min(max(width + 3, 15), 65)
+
+              for row in ws.iter_rows():
+                  for cell in row:
+                      cell.alignment = Alignment(vertical="top", wrap_text=True)
+
+              wb.save(os.path.join("selenium-excel", filename))
+
+          summary = [
+              ["Flutter web build outcome", build_outcome],
+              ["Flutter web build exit code", build_exit],
+              ["Selenium test outcome", test_outcome],
+              ["Selenium test exit code", test_exit],
+              ["Discovered test cases", len(tests)],
+              ["Passed tests", len(passed)],
+              ["Failed or errored tests", len(failed)],
+              ["Skipped tests", len(skipped)],
+              ["JUnit XML available", os.path.exists(xml_file)]
+          ]
+
+          if os.path.exists(log_file):
+              with open(log_file, encoding="utf-8", errors="replace") as f:
+                  log_text = f.read()
+          else:
+              log_text = "Selenium test log was not generated."
+
+          summary.append(["Selenium execution log", log_text])
+
+          headers = [
+              "Test Name", "Test Class", "Test File",
+              "Duration (seconds)", "Status", "Details"
+          ]
+
+          def rows(items):
+              return [
+                  [
+                      t["name"], t["class"], t["file"],
+                      t["duration"], t["status"], t["details"]
+                  ]
+                  for t in items
+              ]
+
+          create_report(
+              "01_Selenium_CI_Summary.xlsx",
+              "ENZYXNOVA SELENIUM QA SUMMARY",
+              ["Metric", "Value"],
+              summary
+          )
+
+          create_report(
+              "02_Selenium_Test_Cases.xlsx",
+              "SELENIUM INDIVIDUAL TEST CASES",
+              headers,
+              rows(tests)
+          )
+
+          create_report(
+              "03_Selenium_Pass_Results.xlsx",
+              "SELENIUM PASSED TESTS",
+              headers,
+              rows(passed)
+          )
+
+          create_report(
+              "04_Selenium_Fail_Skipped.xlsx",
+              "SELENIUM FAILED AND SKIPPED TESTS",
+              headers,
+              rows(failed + skipped)
+          )
+
+          create_report(
+              "05_Selenium_Test_Evidence.xlsx",
+              "SELENIUM DETAILED TEST EVIDENCE",
+              headers,
+              rows(tests)
+          )
+
+          print("Generated five Selenium Excel reports.")
+          print("Passed:", len(passed))
+          print("Failed/errors:", len(failed))
+          print("Skipped:", len(skipped))
+          PY
+
+      - name: Upload Excel 1 - Selenium Summary
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: selenium-test-results
-          path: selenium-results.xml
-          if-no-files-found: ignore
+          name: selenium-ci-summary
+          path: selenium-excel/01_Selenium_CI_Summary.xlsx
+          if-no-files-found: error
+          retention-days: 90
+
+      - name: Upload Excel 2 - Test Cases
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: selenium-test-cases
+          path: selenium-excel/02_Selenium_Test_Cases.xlsx
+          if-no-files-found: error
+          retention-days: 90
+
+      - name: Upload Excel 3 - Passed Tests
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: selenium-pass-results
+          path: selenium-excel/03_Selenium_Pass_Results.xlsx
+          if-no-files-found: error
+          retention-days: 90
+
+      - name: Upload Excel 4 - Failed Tests
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: selenium-fail-results
+          path: selenium-excel/04_Selenium_Fail_Skipped.xlsx
+          if-no-files-found: error
+          retention-days: 90
+
+      - name: Upload Excel 5 - Test Evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: selenium-test-evidence
+          path: selenium-excel/05_Selenium_Test_Evidence.xlsx
+          if-no-files-found: error
+          retention-days: 90
+
+      - name: Enforce original Selenium results
+        if: always()
+        run: |
+          if [ "${{ steps.web_build.outcome }}" != "success" ]; then
+            echo "Flutter web build failed."
+            exit 1
+          fi
+
+          if [ "${{ steps.selenium_tests.outcome }}" != "success" ]; then
+            echo "Selenium tests failed."
+            exit 1
+          fi

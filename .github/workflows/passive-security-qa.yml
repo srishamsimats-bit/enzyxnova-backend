@@ -87,7 +87,9 @@ jobs:
           REPOSITORY: ${{ github.repository }}
         run: |
           python - <<'PY'
-          import json, os, xml.etree.ElementTree as ET
+          import json
+          import os
+          import xml.etree.ElementTree as ET
           from datetime import datetime, timezone
           from openpyxl import Workbook
           from openpyxl.styles import Font, PatternFill, Alignment
@@ -101,8 +103,8 @@ jobs:
               try:
                   with open(path, encoding="utf-8", errors="replace") as f:
                       return json.load(f)
-              except (json.JSONDecodeError, OSError) as e:
-                  print("Could not read", path, e)
+              except (json.JSONDecodeError, OSError) as exc:
+                  print("Could not read", path, exc)
                   return {}
 
           audit = read_json("security-excel/pip-audit.json")
@@ -110,26 +112,50 @@ jobs:
 
           tests = []
           xml_path = "security-excel/security-test-results.xml"
+
           if os.path.exists(xml_path):
               try:
                   root = ET.parse(xml_path).getroot()
-                  for c in root.iter("testcase"):
-                      failure, error, skipped = c.find("failure"), c.find("error"), c.find("skipped")
-                      status, details = "PASS", ""
+
+                  for case in root.iter("testcase"):
+                      failure = case.find("failure")
+                      error = case.find("error")
+                      skipped = case.find("skipped")
+
+                      status = "PASS"
+                      details = ""
+
                       if skipped is not None:
-                          status, details = "SKIPPED", skipped.get("message", "") or (skipped.text or "")
+                          status = "SKIPPED"
+                          details = skipped.get("message", "") or (skipped.text or "")
                       elif failure is not None:
-                          status, details = "FAIL", (failure.get("message", "") + "\n" + (failure.text or ""))
+                          status = "FAIL"
+                          details = (
+                              (failure.get("message", "") or "")
+                              + "\n"
+                              + (failure.text or "")
+                          )
                       elif error is not None:
-                          status, details = "ERROR", (error.get("message", "") + "\n" + (error.text or ""))
+                          status = "ERROR"
+                          details = (
+                              (error.get("message", "") or "")
+                              + "\n"
+                              + (error.text or "")
+                          )
+
                       tests.append([
-                          c.get("name", ""), c.get("classname", ""),
-                          c.get("time", ""), status, details.strip()
+                          case.get("name", ""),
+                          case.get("classname", ""),
+                          case.get("time", ""),
+                          status,
+                          details.strip()[:30000]
                       ])
-              except ET.ParseError as e:
-                  print("Pytest XML parsing error:", e)
+
+              except (ET.ParseError, OSError) as exc:
+                  print("Pytest XML parsing error:", exc)
 
           dependencies = []
+
           for dep in audit.get("dependencies", []):
               for vuln in dep.get("vulns", []) or []:
                   dependencies.append([
@@ -141,6 +167,7 @@ jobs:
                   ])
 
           findings = []
+
           for item in bandit.get("results", []):
               findings.append([
                   item.get("filename", ""),
@@ -153,15 +180,17 @@ jobs:
                   item.get("code", "")
               ])
 
-          passed = sum(1 for t in tests if t[3] == "PASS")
-          failed = sum(1 for t in tests if t[3] in ("FAIL", "ERROR"))
-          skipped = sum(1 for t in tests if t[3] == "SKIPPED")
+          passed = sum(1 for test in tests if test[3] == "PASS")
+          failed = sum(1 for test in tests if test[3] in ("FAIL", "ERROR"))
+          skipped = sum(1 for test in tests if test[3] == "SKIPPED")
+
           timestamp = datetime.now(timezone.utc).isoformat()
 
           def report(filename, title, headers, rows):
               wb = Workbook()
               ws = wb.active
               ws.title = "Report"
+
               ws.append([title])
               ws.append(["Generated UTC", timestamp])
               ws.append(["Repository", os.getenv("REPOSITORY", "")])
@@ -170,25 +199,31 @@ jobs:
               ws.append([])
               ws.append(headers)
 
-              for r in rows:
-                  ws.append([str(v)[:30000] if v is not None else "" for v in r])
+              for row in rows:
+                  ws.append([
+                      str(value)[:30000] if value is not None else ""
+                      for value in row
+                  ])
 
               ws["A1"].font = Font(bold=True, size=16, color="147D78")
-              for c in ws[7]:
-                  c.font = Font(bold=True, color="FFFFFF")
-                  c.fill = PatternFill("solid", fgColor="147D78")
+
+              for cell in ws[7]:
+                  cell.font = Font(bold=True, color="FFFFFF")
+                  cell.fill = PatternFill("solid", fgColor="147D78")
 
               ws.freeze_panes = "A8"
-              ws.auto_filter.ref = f"A7:{get_column_letter(len(headers))}{max(7, ws.max_row)}"
+              ws.auto_filter.ref = (
+                  f"A7:{get_column_letter(len(headers))}{max(7, ws.max_row)}"
+              )
 
-              for col in ws.columns:
-                  letter = get_column_letter(col[0].column)
-                  width = max(len(str(c.value or "")) for c in col)
+              for column in ws.columns:
+                  letter = get_column_letter(column[0].column)
+                  width = max(len(str(cell.value or "")) for cell in column)
                   ws.column_dimensions[letter].width = min(max(width + 2, 15), 60)
 
               for row in ws.iter_rows():
-                  for c in row:
-                      c.alignment = Alignment(vertical="top", wrap_text=True)
+                  for cell in row:
+                      cell.alignment = Alignment(vertical="top", wrap_text=True)
 
               wb.save("security-excel/" + filename)
 
@@ -208,16 +243,57 @@ jobs:
           ]
 
           evidence = [
-              ["Passive security pytest", os.getenv("PYTEST_OUTCOME", "unknown"), os.path.exists(xml_path)],
-              ["pip-audit", os.getenv("AUDIT_OUTCOME", "unknown"), os.path.exists("security-excel/pip-audit.json")],
-              ["Bandit", os.getenv("BANDIT_OUTCOME", "unknown"), os.path.exists("security-excel/bandit-results.json")]
+              [
+                  "Passive security pytest",
+                  os.getenv("PYTEST_OUTCOME", "unknown"),
+                  os.path.exists(xml_path)
+              ],
+              [
+                  "pip-audit",
+                  os.getenv("AUDIT_OUTCOME", "unknown"),
+                  os.path.exists("security-excel/pip-audit.json")
+              ],
+              [
+                  "Bandit",
+                  os.getenv("BANDIT_OUTCOME", "unknown"),
+                  os.path.exists("security-excel/bandit-results.json")
+              ]
           ]
 
-          report("01_Security_CI_Summary.xlsx", "PASSIVE SECURITY SUMMARY", ["Metric", "Value"], summary)
-          report("02_Security_Test_Cases.xlsx", "PASSIVE SECURITY TEST CASES", ["Test Name", "Test Class", "Duration", "Status", "Details"], tests)
-          report("03_Dependency_Audit.xlsx", "DEPENDENCY VULNERABILITY AUDIT", ["Package", "Installed Version", "Vulnerability ID", "Fix Versions", "Description"], dependencies)
-          report("04_Bandit_Static_Analysis.xlsx", "BANDIT STATIC SECURITY FINDINGS", ["File", "Line", "Test ID", "Test Name", "Severity", "Confidence", "Finding", "Code"], findings)
-          report("05_Security_Test_Evidence.xlsx", "SECURITY EXECUTION EVIDENCE", ["Security Tool", "Execution Outcome", "Result File Available"], evidence)
+          report(
+              "01_Security_CI_Summary.xlsx",
+              "PASSIVE SECURITY SUMMARY",
+              ["Metric", "Value"],
+              summary
+          )
+
+          report(
+              "02_Security_Test_Cases.xlsx",
+              "PASSIVE SECURITY TEST CASES",
+              ["Test Name", "Test Class", "Duration", "Status", "Details"],
+              tests
+          )
+
+          report(
+              "03_Dependency_Audit.xlsx",
+              "DEPENDENCY VULNERABILITY AUDIT",
+              ["Package", "Installed Version", "Vulnerability ID", "Fix Versions", "Description"],
+              dependencies
+          )
+
+          report(
+              "04_Bandit_Static_Analysis.xlsx",
+              "BANDIT STATIC SECURITY FINDINGS",
+              ["File", "Line", "Test ID", "Test Name", "Severity", "Confidence", "Finding", "Code"],
+              findings
+          )
+
+          report(
+              "05_Security_Test_Evidence.xlsx",
+              "SECURITY EXECUTION EVIDENCE",
+              ["Security Tool", "Execution Outcome", "Result File Available"],
+              evidence
+          )
 
           print("Five Passive Security Excel reports generated.")
           print("Pytest cases:", len(tests))

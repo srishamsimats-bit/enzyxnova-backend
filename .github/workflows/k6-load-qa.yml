@@ -57,13 +57,15 @@ jobs:
           REPOSITORY: ${{ github.repository }}
         run: |
           python - <<'PY'
-          import json, os
+          import json
+          import os
           from datetime import datetime, timezone
           from openpyxl import Workbook
           from openpyxl.styles import Font, PatternFill, Alignment
           from openpyxl.utils import get_column_letter
 
           os.makedirs("k6-excel", exist_ok=True)
+
           summary_path = "k6-excel/k6-summary.json"
           log_path = "k6-excel/k6-test-log.txt"
           data = {}
@@ -101,6 +103,7 @@ jobs:
               wb = Workbook()
               ws = wb.active
               ws.title = "Report"
+
               ws.append([title])
               ws.append(["Generated UTC", timestamp])
               ws.append(["Repository", os.getenv("REPOSITORY", "")])
@@ -111,25 +114,31 @@ jobs:
               ws.append([])
               ws.append(headers)
 
-              for r in rows:
-                  ws.append([str(v)[:30000] if v is not None else "" for v in r])
+              for row in rows:
+                  ws.append([
+                      str(value)[:30000] if value is not None else ""
+                      for value in row
+                  ])
 
               ws["A1"].font = Font(bold=True, size=16, color="147D78")
-              for c in ws[9]:
-                  c.font = Font(bold=True, color="FFFFFF")
-                  c.fill = PatternFill("solid", fgColor="147D78")
+
+              for cell in ws[9]:
+                  cell.font = Font(bold=True, color="FFFFFF")
+                  cell.fill = PatternFill("solid", fgColor="147D78")
 
               ws.freeze_panes = "A10"
-              ws.auto_filter.ref = f"A9:{get_column_letter(len(headers))}{max(9, ws.max_row)}"
+              ws.auto_filter.ref = (
+                  f"A9:{get_column_letter(len(headers))}{max(9, ws.max_row)}"
+              )
 
-              for col in ws.columns:
-                  letter = get_column_letter(col[0].column)
-                  width = max(len(str(c.value or "")) for c in col)
+              for column in ws.columns:
+                  letter = get_column_letter(column[0].column)
+                  width = max(len(str(cell.value or "")) for cell in column)
                   ws.column_dimensions[letter].width = min(max(width + 2, 15), 60)
 
               for row in ws.iter_rows():
-                  for c in row:
-                      c.alignment = Alignment(vertical="top", wrap_text=True)
+                  for cell in row:
+                      cell.alignment = Alignment(vertical="top", wrap_text=True)
 
               wb.save("k6-excel/" + filename)
 
@@ -143,7 +152,7 @@ jobs:
 
           if os.path.exists(log_path):
               with open(log_path, encoding="utf-8", errors="replace") as f:
-                  summary_rows.append(["K6 execution log", f.read()])
+                  summary_rows.append(["K6 execution log", f.read()[:30000]])
 
           headers = [
               "Metric", "Count", "Rate", "Average", "Minimum",
@@ -151,30 +160,59 @@ jobs:
           ]
 
           http_rows = [
-              r for r in metric_rows
-              if "http_req" in r[0].lower() or "http_reqs" in r[0].lower()
+              row for row in metric_rows
+              if "http_req" in row[0].lower() or "http_reqs" in row[0].lower()
           ]
 
           timing_rows = [
-              r for r in metric_rows
-              if any(x in r[0].lower() for x in [
+              row for row in metric_rows
+              if any(term in row[0].lower() for term in [
                   "duration", "waiting", "connecting", "blocked",
                   "sending", "receiving"
               ])
           ]
 
           error_rows = [
-              r for r in metric_rows
-              if any(x in r[0].lower() for x in [
+              row for row in metric_rows
+              if any(term in row[0].lower() for term in [
                   "fail", "error", "check"
               ])
           ]
 
-          report("01_K6_Load_Summary.xlsx", "K6 LOAD TEST SUMMARY", ["Metric", "Value"], summary_rows)
-          report("02_K6_Performance_Metrics.xlsx", "K6 PERFORMANCE METRICS", headers, metric_rows)
-          report("03_K6_HTTP_Results.xlsx", "K6 HTTP REQUEST RESULTS", headers, http_rows)
-          report("04_K6_Response_Timings.xlsx", "K6 RESPONSE TIME ANALYSIS", headers, timing_rows)
-          report("05_K6_Error_Check_Evidence.xlsx", "K6 ERROR AND CHECK EVIDENCE", headers, error_rows)
+          report(
+              "01_K6_Load_Summary.xlsx",
+              "K6 LOAD TEST SUMMARY",
+              ["Metric", "Value"],
+              summary_rows
+          )
+
+          report(
+              "02_K6_Performance_Metrics.xlsx",
+              "K6 PERFORMANCE METRICS",
+              headers,
+              metric_rows
+          )
+
+          report(
+              "03_K6_HTTP_Results.xlsx",
+              "K6 HTTP REQUEST RESULTS",
+              headers,
+              http_rows
+          )
+
+          report(
+              "04_K6_Response_Timings.xlsx",
+              "K6 RESPONSE TIME ANALYSIS",
+              headers,
+              timing_rows
+          )
+
+          report(
+              "05_K6_Error_Check_Evidence.xlsx",
+              "K6 ERROR AND CHECK EVIDENCE",
+              headers,
+              error_rows
+          )
 
           print("Five K6 Excel reports generated.")
           print("Total metrics:", len(metric_rows))

@@ -1,3 +1,4 @@
+
 name: Deploy Mobile Automation Reports to GitHub Pages
 
 on:
@@ -15,6 +16,7 @@ jobs:
   package-mobile-reports:
     name: Validate and package mobile reports
     runs-on: ubuntu-latest
+
     steps:
       - name: Check out repository
         uses: actions/checkout@v4
@@ -24,11 +26,16 @@ jobs:
         with:
           python-version: '3.11'
 
-      - name: Install report test runner
-        run: python -m pip install pytest
+      - name: Install report generation tools
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install pytest openpyxl
 
       - name: Run five Mobile Reports tests
-        run: python -m pytest qa-tests/test_mobile_reports.py -v
+        run: |
+          mkdir -p qa-excel
+          python -m pytest qa-tests/test_mobile_reports.py -v \
+            --junitxml=qa-excel/mobile-test-results.xml
 
       - name: Package Pages report
         run: |
@@ -41,3 +48,245 @@ jobs:
           name: mobile-report-site
           path: mobile-report-site/
           if-no-files-found: error
+
+      - name: Generate five Excel testing reports
+        if: always()
+        run: |
+          python - <<'PY'
+          import os
+          import xml.etree.ElementTree as ET
+          from datetime import datetime, timezone
+          from openpyxl import Workbook
+          from openpyxl.styles import Font, PatternFill, Alignment
+          from openpyxl.utils import get_column_letter
+
+          os.makedirs("qa-excel", exist_ok=True)
+
+          xml_path = "qa-excel/mobile-test-results.xml"
+          tests = []
+
+          if os.path.exists(xml_path):
+              root = ET.parse(xml_path).getroot()
+
+              for case in root.findall(".//testcase"):
+                  failure = case.find("failure")
+                  error = case.find("error")
+                  skipped = case.find("skipped")
+
+                  issue = failure if failure is not None else error
+
+                  if issue is not None:
+                      status = "FAIL"
+                      message = issue.get("message", "")
+                      details = issue.text or ""
+                  elif skipped is not None:
+                      status = "SKIPPED"
+                      message = skipped.get("message", "")
+                      details = skipped.text or ""
+                  else:
+                      status = "PASS"
+                      message = ""
+                      details = ""
+
+                  tests.append({
+                      "id": len(tests) + 1,
+                      "name": case.get("name", "Unknown"),
+                      "class": case.get("classname", ""),
+                      "time": case.get("time", ""),
+                      "status": status,
+                      "message": message,
+                      "details": details
+                  })
+
+          passed = [t for t in tests if t["status"] == "PASS"]
+          failed = [t for t in tests if t["status"] == "FAIL"]
+          skipped = [t for t in tests if t["status"] == "SKIPPED"]
+
+          timestamp = datetime.now(timezone.utc).isoformat()
+
+          def create_report(filename, title, headers, rows):
+              wb = Workbook()
+              ws = wb.active
+              ws.title = "Test Report"
+
+              ws.append([title])
+              ws.append(["Generated UTC", timestamp])
+              ws.append(["Repository", os.getenv("GITHUB_REPOSITORY", "")])
+              ws.append(["Workflow", os.getenv("GITHUB_WORKFLOW", "")])
+              ws.append(["Run Number", os.getenv("GITHUB_RUN_NUMBER", "")])
+              ws.append([])
+              ws.append(headers)
+
+              for row in rows:
+                  ws.append(row)
+
+              for cell in ws[1]:
+                  cell.font = Font(
+                      bold=True, size=16, color="147D78"
+                  )
+
+              for cell in ws[7]:
+                  cell.font = Font(
+                      bold=True, color="FFFFFF"
+                  )
+                  cell.fill = PatternFill(
+                      "solid", fgColor="147D78"
+                  )
+
+              ws.freeze_panes = "A8"
+              ws.auto_filter.ref = (
+                  f"A7:{get_column_letter(len(headers))}{max(7, ws.max_row)}"
+              )
+
+              for column in ws.columns:
+                  letter = get_column_letter(column[0].column)
+                  width = max(
+                      len(str(c.value or ""))
+                      for c in column
+                  )
+                  ws.column_dimensions[letter].width = min(
+                      max(width + 3, 15), 65
+                  )
+
+              for row in ws.iter_rows():
+                  for cell in row:
+                      cell.alignment = Alignment(
+                          vertical="top", wrap_text=True
+                      )
+
+              wb.save("qa-excel/" + filename)
+
+          summary_rows = [
+              ["Total tests", len(tests)],
+              ["Passed", len(passed)],
+              ["Failed", len(failed)],
+              ["Skipped", len(skipped)],
+              ["JUnit report available", os.path.exists(xml_path)],
+              ["Overall result", (
+                  "FAIL" if failed else
+                  "NO TEST RESULTS" if not tests else "PASS"
+              )]
+          ]
+
+          create_report(
+              "01_Mobile_Test_Summary.xlsx",
+              "ENZYXNOVA MOBILE QA SUMMARY",
+              ["Metric", "Value"],
+              summary_rows
+          )
+
+          headers = [
+              "Test ID", "Test Name", "Test Class",
+              "Duration (seconds)", "Status", "Message"
+          ]
+
+          def rows_for(items):
+              return [
+                  [
+                      t["id"], t["name"], t["class"],
+                      t["time"], t["status"], t["message"]
+                  ]
+                  for t in items
+              ]
+
+          create_report(
+              "02_Mobile_Test_Cases.xlsx",
+              "ENZYXNOVA INDIVIDUAL TEST CASES",
+              headers,
+              rows_for(tests)
+          )
+
+          create_report(
+              "03_Mobile_Pass_Results.xlsx",
+              "ENZYXNOVA PASSED TESTS",
+              headers,
+              rows_for(passed)
+          )
+
+          create_report(
+              "04_Mobile_Fail_Results.xlsx",
+              "ENZYXNOVA FAILED AND SKIPPED TESTS",
+              [
+                  "Test ID", "Test Name", "Test Class",
+                  "Duration (seconds)", "Status",
+                  "Message", "Details"
+              ],
+              [
+                  [
+                      t["id"], t["name"], t["class"],
+                      t["time"], t["status"],
+                      t["message"], t["details"]
+                  ]
+                  for t in failed + skipped
+              ]
+          )
+
+          create_report(
+              "05_Mobile_Test_Evidence.xlsx",
+              "ENZYXNOVA DETAILED TEST EVIDENCE",
+              [
+                  "Test ID", "Test Name", "Test Class",
+                  "Status", "Duration (seconds)",
+                  "Failure / Skip Message", "Detailed Evidence"
+              ],
+              [
+                  [
+                      t["id"], t["name"], t["class"],
+                      t["status"], t["time"],
+                      t["message"], t["details"]
+                  ]
+                  for t in tests
+              ]
+          )
+
+          print("Five Excel reports generated.")
+          print("Total:", len(tests))
+          print("Passed:", len(passed))
+          print("Failed:", len(failed))
+          print("Skipped:", len(skipped))
+          PY
+
+      - name: Upload Artifact 1 - Test Summary
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: mobile-test-summary
+          path: qa-excel/01_Mobile_Test_Summary.xlsx
+          if-no-files-found: ignore
+          retention-days: 90
+
+      - name: Upload Artifact 2 - Test Cases
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: mobile-test-cases
+          path: qa-excel/02_Mobile_Test_Cases.xlsx
+          if-no-files-found: ignore
+          retention-days: 90
+
+      - name: Upload Artifact 3 - Passed Tests
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: mobile-pass-results
+          path: qa-excel/03_Mobile_Pass_Results.xlsx
+          if-no-files-found: ignore
+          retention-days: 90
+
+      - name: Upload Artifact 4 - Failed Tests
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: mobile-fail-results
+          path: qa-excel/04_Mobile_Fail_Results.xlsx
+          if-no-files-found: ignore
+          retention-days: 90
+
+      - name: Upload Artifact 5 - Detailed Evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: mobile-test-evidence
+          path: qa-excel/05_Mobile_Test_Evidence.xlsx
+          if-no-files-found: ignore
+          retention-days: 90

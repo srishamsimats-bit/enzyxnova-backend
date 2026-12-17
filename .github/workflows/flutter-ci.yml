@@ -10,7 +10,7 @@ on:
 
 jobs:
   flutter-checks:
-    name: Flutter Analysis and Tests
+    name: Flutter Analysis, Tests and Excel Reports
     runs-on: ubuntu-latest
 
     steps:
@@ -23,12 +23,12 @@ jobs:
           channel: stable
           cache: true
 
-      - name: Set up Python for Excel reports
+      - name: Set up Python
         uses: actions/setup-python@v5
         with:
           python-version: '3.11'
 
-      - name: Install Excel report generator
+      - name: Install Excel generator
         run: python -m pip install openpyxl
 
       - name: Install Flutter dependencies
@@ -61,212 +61,136 @@ jobs:
         env:
           ANALYSIS_OUTCOME: ${{ steps.analyze.outcome }}
           TEST_OUTCOME: ${{ steps.flutter_tests.outcome }}
-          ANALYSIS_EXIT_CODE: ${{ steps.analyze.outputs.exit_code }}
-          TEST_EXIT_CODE: ${{ steps.flutter_tests.outputs.exit_code }}
-          GITHUB_RUN_NUMBER: ${{ github.run_number }}
-          GITHUB_REPOSITORY: ${{ github.repository }}
+          ANALYSIS_EXIT: ${{ steps.analyze.outputs.exit_code }}
+          TEST_EXIT: ${{ steps.flutter_tests.outputs.exit_code }}
+          RUN_NUMBER: ${{ github.run_number }}
+          REPOSITORY: ${{ github.repository }}
         run: |
           python - <<'PY'
-          import json
-          import os
+          import json, os
           from datetime import datetime, timezone
           from openpyxl import Workbook
           from openpyxl.styles import Font, PatternFill, Alignment
           from openpyxl.utils import get_column_letter
 
           os.makedirs("flutter-excel", exist_ok=True)
-
-          events_file = "flutter-excel/flutter-test-events.json"
-          errors_file = "flutter-excel/flutter-test-errors.txt"
           events = []
+          path = "flutter-excel/flutter-test-events.json"
 
-          if os.path.exists(events_file):
-              with open(events_file, encoding="utf-8") as f:
+          if os.path.exists(path):
+              with open(path, encoding="utf-8", errors="replace") as f:
                   for line in f:
                       try:
                           events.append(json.loads(line))
                       except json.JSONDecodeError:
-                          continue
+                          pass
 
           tests = {}
+          for e in events:
+              kind = e.get("type")
+              tid = e.get("testID")
 
-          for event in events:
-              kind = event.get("type")
-              test_id = event.get("testID")
-
-              if kind == "testStart":
-                  tests[test_id] = {
-                      "id": test_id,
-                      "name": event.get("test", "Unknown test"),
-                      "suite": event.get("suiteID", ""),
+              if kind == "testStart" and tid is not None:
+                  tests[tid] = {
+                      "id": tid,
+                      "name": e.get("test", "Unknown"),
+                      "suite": e.get("suiteID", ""),
                       "status": "RUNNING",
                       "details": ""
                   }
 
-              elif kind == "testDone" and test_id in tests:
-                  if event.get("skipped"):
-                      tests[test_id]["status"] = "SKIPPED"
-                  elif event.get("result") == "success":
-                      tests[test_id]["status"] = "PASS"
+              elif kind == "testDone" and tid in tests:
+                  if e.get("skipped"):
+                      tests[tid]["status"] = "SKIPPED"
+                  elif e.get("result") == "success":
+                      tests[tid]["status"] = "PASS"
                   else:
-                      tests[test_id]["status"] = "FAIL"
+                      tests[tid]["status"] = "FAIL"
 
               elif kind == "error":
-                  if test_id in tests:
-                      tests[test_id]["status"] = "FAIL"
-                      tests[test_id]["details"] += str(
-                          event.get("error", "")
-                      ) + "\n"
+                  if tid in tests:
+                      tests[tid]["status"] = "FAIL"
+                      tests[tid]["details"] += str(e.get("error", "")) + "\n"
 
-              elif kind == "print":
-                  if test_id in tests:
-                      tests[test_id]["details"] += str(
-                          event.get("message", "")
-                      ) + "\n"
+              elif kind == "print" and tid in tests:
+                  tests[tid]["details"] += str(e.get("message", "")) + "\n"
 
           results = list(tests.values())
+          passed = [x for x in results if x["status"] == "PASS"]
+          failed = [x for x in results if x["status"] == "FAIL"]
+          skipped = [x for x in results if x["status"] == "SKIPPED"]
+          unfinished = [x for x in results if x["status"] == "RUNNING"]
 
-          passed = [t for t in results if t["status"] == "PASS"]
-          failed = [t for t in results if t["status"] == "FAIL"]
-          skipped = [t for t in results if t["status"] == "SKIPPED"]
-          unfinished = [t for t in results if t["status"] == "RUNNING"]
-
-          analysis_outcome = os.getenv("ANALYSIS_OUTCOME", "unknown")
-          test_outcome = os.getenv("TEST_OUTCOME", "unknown")
-          analysis_exit = os.getenv("ANALYSIS_EXIT_CODE", "not recorded")
-          test_exit = os.getenv("TEST_EXIT_CODE", "not recorded")
+          error_path = "flutter-excel/flutter-test-errors.txt"
+          errors = ""
+          if os.path.exists(error_path):
+              with open(error_path, encoding="utf-8", errors="replace") as f:
+                  errors = f.read()
 
           timestamp = datetime.now(timezone.utc).isoformat()
 
-          def create_report(filename, title, headers, rows):
+          def report(filename, title, headers, rows):
               wb = Workbook()
               ws = wb.active
               ws.title = "Report"
-
               ws.append([title])
               ws.append(["Generated UTC", timestamp])
-              ws.append(["Repository", os.getenv("GITHUB_REPOSITORY", "")])
+              ws.append(["Repository", os.getenv("REPOSITORY", "")])
               ws.append(["Workflow", "Flutter CI"])
-              ws.append(["Run number", os.getenv("GITHUB_RUN_NUMBER", "")])
+              ws.append(["Run number", os.getenv("RUN_NUMBER", "")])
               ws.append([])
               ws.append(headers)
-
               for row in rows:
-                  ws.append(row)
+                  ws.append([str(v)[:30000] if v is not None else "" for v in row])
 
-              ws["A1"].font = Font(
-                  bold=True, size=16, color="147D78"
-              )
-
-              for cell in ws[7]:
-                  cell.font = Font(bold=True, color="FFFFFF")
-                  cell.fill = PatternFill(
-                      "solid", fgColor="147D78"
-                  )
+              ws["A1"].font = Font(bold=True, size=16, color="147D78")
+              for c in ws[7]:
+                  c.font = Font(bold=True, color="FFFFFF")
+                  c.fill = PatternFill("solid", fgColor="147D78")
 
               ws.freeze_panes = "A8"
+              ws.auto_filter.ref = f"A7:{get_column_letter(len(headers))}{max(7, ws.max_row)}"
 
-              ws.auto_filter.ref = (
-                  f"A7:{get_column_letter(len(headers))}{max(7, ws.max_row)}"
-              )
-
-              for column in ws.columns:
-                  letter = get_column_letter(column[0].column)
-                  width = max(
-                      len(str(cell.value or "")) for cell in column
-                  )
-                  ws.column_dimensions[letter].width = min(
-                      max(width + 3, 15), 65
-                  )
+              for col in ws.columns:
+                  letter = get_column_letter(col[0].column)
+                  width = max(len(str(c.value or "")) for c in col)
+                  ws.column_dimensions[letter].width = min(max(width + 2, 15), 60)
 
               for row in ws.iter_rows():
-                  for cell in row:
-                      cell.alignment = Alignment(
-                          vertical="top", wrap_text=True
-                      )
+                  for c in row:
+                      c.alignment = Alignment(vertical="top", wrap_text=True)
 
-              wb.save(os.path.join("flutter-excel", filename))
+              wb.save("flutter-excel/" + filename)
 
-          summary_rows = [
-              ["Flutter analysis outcome", analysis_outcome],
-              ["Flutter analysis exit code", analysis_exit],
-              ["Flutter test step outcome", test_outcome],
-              ["Flutter test exit code", test_exit],
-              ["Discovered test cases", len(results)],
-              ["Passed tests", len(passed)],
-              ["Failed tests", len(failed)],
-              ["Skipped tests", len(skipped)],
-              ["Unfinished tests", len(unfinished)],
-              ["Test event file available", os.path.exists(events_file)],
+          summary = [
+              ["Analysis outcome", os.getenv("ANALYSIS_OUTCOME", "unknown")],
+              ["Analysis exit code", os.getenv("ANALYSIS_EXIT", "not recorded")],
+              ["Test outcome", os.getenv("TEST_OUTCOME", "unknown")],
+              ["Test exit code", os.getenv("TEST_EXIT", "not recorded")],
+              ["Test cases discovered", len(results)],
+              ["Passed", len(passed)],
+              ["Failed", len(failed)],
+              ["Skipped", len(skipped)],
+              ["Unfinished", len(unfinished)],
+              ["Test event file available", os.path.exists(path)],
+              ["Flutter test error output", errors]
           ]
 
-          if os.path.exists(errors_file):
-              with open(errors_file, encoding="utf-8") as f:
-                  error_text = f.read()
-          else:
-              error_text = ""
+          headers = ["Test ID", "Test Name", "Suite ID", "Status", "Details"]
 
-          summary_rows.append(["Flutter test error output", error_text])
+          def rows(items):
+              return [[x["id"], x["name"], x["suite"], x["status"], x["details"]] for x in items]
 
-          create_report(
-              "01_Flutter_CI_Summary.xlsx",
-              "ENZYXNOVA FLUTTER CI SUMMARY",
-              ["Metric", "Value"],
-              summary_rows
-          )
+          report("01_Flutter_CI_Summary.xlsx", "FLUTTER CI SUMMARY", ["Metric", "Value"], summary)
+          report("02_Flutter_Test_Cases.xlsx", "FLUTTER TEST CASES", headers, rows(results))
+          report("03_Flutter_Pass_Results.xlsx", "FLUTTER PASSED TESTS", headers, rows(passed))
+          report("04_Flutter_Fail_Skipped.xlsx", "FLUTTER FAILED AND SKIPPED TESTS", headers, rows(failed + skipped + unfinished))
+          report("05_Flutter_Test_Evidence.xlsx", "FLUTTER TEST EVIDENCE", headers, rows(results))
 
-          headers = [
-              "Test ID", "Test Name", "Suite ID", "Status", "Details"
-          ]
-
-          def test_rows(items):
-              return [
-                  [
-                      t["id"],
-                      t["name"],
-                      t["suite"],
-                      t["status"],
-                      t["details"]
-                  ]
-                  for t in items
-              ]
-
-          create_report(
-              "02_Flutter_Test_Cases.xlsx",
-              "FLUTTER INDIVIDUAL TEST CASES",
-              headers,
-              test_rows(results)
-          )
-
-          create_report(
-              "03_Flutter_Pass_Results.xlsx",
-              "FLUTTER PASSED TESTS",
-              headers,
-              test_rows(passed)
-          )
-
-          create_report(
-              "04_Flutter_Fail_Skipped.xlsx",
-              "FLUTTER FAILED AND SKIPPED TESTS",
-              headers,
-              test_rows(failed + skipped + unfinished)
-          )
-
-          create_report(
-              "05_Flutter_Test_Evidence.xlsx",
-              "FLUTTER DETAILED TEST EVIDENCE",
-              headers,
-              test_rows(results)
-          )
-
-          print("Generated five Flutter Excel reports.")
-          print("Passed:", len(passed))
-          print("Failed:", len(failed))
-          print("Skipped:", len(skipped))
-          print("Unfinished:", len(unfinished))
+          print("Five Flutter Excel reports generated.")
           PY
 
-      - name: Upload Excel 1 - Flutter Summary
+      - name: Upload Excel 1 - Summary
         if: always()
         uses: actions/upload-artifact@v4
         with:
@@ -311,14 +235,13 @@ jobs:
           if-no-files-found: error
           retention-days: 90
 
-      - name: Enforce original Flutter check results
+      - name: Enforce original Flutter checks
         if: always()
         run: |
           if [ "${{ steps.analyze.outcome }}" != "success" ]; then
             echo "Flutter analysis failed."
             exit 1
           fi
-
           if [ "${{ steps.flutter_tests.outcome }}" != "success" ]; then
             echo "Flutter tests failed."
             exit 1

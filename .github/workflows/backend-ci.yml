@@ -1,4 +1,5 @@
-﻿name: Python Backend CI
+
+name: Python Backend CI
 
 on:
   push:
@@ -9,28 +10,297 @@ on:
 
 jobs:
   backend-checks:
-    name: Python Backend Checks
+    name: Backend Tests and Excel Reports
     runs-on: ubuntu-latest
 
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Set up Python 3.11
+      - name: Set up Python
         uses: actions/setup-python@v5
         with:
           python-version: '3.11'
-          cache: pip
-          cache-dependency-path: requirements.txt
+
+      - name: Install Excel report generator
+        run: python -m pip install openpyxl
 
       - name: Install backend dependencies
         run: |
           python -m pip install --upgrade pip
-          pip install -r requirements.txt
-          pip install pytest
+          python -m pip install -r requirements.txt
+          python -m pip install pytest
 
-      - name: Check Python syntax
-        run: python -m py_compile enzyxnova_app.py
+      - name: Create report directory
+        run: mkdir -p backend-excel
 
-      - name: Run 21 backend automated tests
-        run: python -m pytest tests -v
+      - name: Compile backend Python code
+        id: compile
+        continue-on-error: true
+        run: |
+          set +e
+          python -m py_compile enzyxnova_app.py 2>&1 | tee backend-excel/compile-results.txt
+          result=${PIPESTATUS[0]}
+          echo "exit_code=$result" >> "$GITHUB_OUTPUT"
+          exit "$result"
+
+      - name: Run backend pytest suite
+        id: backend_tests
+        continue-on-error: true
+        run: |
+          set +e
+          python -m pytest tests -v --junitxml=backend-excel/backend-test-results.xml 2>&1 | tee backend-excel/backend-test-log.txt
+          result=${PIPESTATUS[0]}
+          echo "exit_code=$result" >> "$GITHUB_OUTPUT"
+          exit "$result"
+
+      - name: Generate five Backend Excel reports
+        if: always()
+        env:
+          COMPILE_OUTCOME: ${{ steps.compile.outcome }}
+          TEST_OUTCOME: ${{ steps.backend_tests.outcome }}
+          COMPILE_EXIT_CODE: ${{ steps.compile.outputs.exit_code }}
+          TEST_EXIT_CODE: ${{ steps.backend_tests.outputs.exit_code }}
+          GITHUB_RUN_NUMBER: ${{ github.run_number }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+        run: |
+          python - <<'PY'
+          import os
+          import xml.etree.ElementTree as ET
+          from datetime import datetime, timezone
+          from openpyxl import Workbook
+          from openpyxl.styles import Font, PatternFill, Alignment
+          from openpyxl.utils import get_column_letter
+
+          os.makedirs("backend-excel", exist_ok=True)
+
+          xml_file = "backend-excel/backend-test-results.xml"
+          log_file = "backend-excel/backend-test-log.txt"
+
+          tests = []
+
+          if os.path.exists(xml_file):
+              try:
+                  root = ET.parse(xml_file).getroot()
+
+                  for case in root.iter("testcase"):
+                      status = "PASS"
+                      details = ""
+
+                      failure = case.find("failure")
+                      error = case.find("error")
+                      skipped = case.find("skipped")
+                      system_out = case.find("system-out")
+                      system_err = case.find("system-err")
+
+                      if skipped is not None:
+                          status = "SKIPPED"
+                          details = skipped.get("message", "") or (skipped.text or "")
+                      elif failure is not None:
+                          status = "FAIL"
+                          details = (failure.get("message", "") or "") + "\n" + (failure.text or "")
+                      elif error is not None:
+                          status = "ERROR"
+                          details = (error.get("message", "") or "") + "\n" + (error.text or "")
+
+                      if system_out is not None and system_out.text:
+                          details += "\n" + system_out.text
+
+                      if system_err is not None and system_err.text:
+                          details += "\n" + system_err.text
+
+                      tests.append({
+                          "name": case.get("name", "Unknown test"),
+                          "class": case.get("classname", ""),
+                          "file": case.get("file", ""),
+                          "time": case.get("time", ""),
+                          "status": status,
+                          "details": details.strip()[:30000]
+                      })
+
+              except (ET.ParseError, OSError) as exc:
+                  print("Could not parse pytest XML:", exc)
+
+          passed = [t for t in tests if t["status"] == "PASS"]
+          failed = [t for t in tests if t["status"] in ("FAIL", "ERROR")]
+          skipped = [t for t in tests if t["status"] == "SKIPPED"]
+
+          compile_outcome = os.getenv("COMPILE_OUTCOME", "unknown")
+          test_outcome = os.getenv("TEST_OUTCOME", "unknown")
+          compile_exit = os.getenv("COMPILE_EXIT_CODE", "not recorded")
+          test_exit = os.getenv("TEST_EXIT_CODE", "not recorded")
+
+          timestamp = datetime.now(timezone.utc).isoformat()
+
+          def create_report(filename, title, headers, rows):
+              wb = Workbook()
+              ws = wb.active
+              ws.title = "Report"
+
+              ws.append([title])
+              ws.append(["Generated UTC", timestamp])
+              ws.append(["Repository", os.getenv("GITHUB_REPOSITORY", "")])
+              ws.append(["Workflow", "Python Backend CI"])
+              ws.append(["Run number", os.getenv("GITHUB_RUN_NUMBER", "")])
+              ws.append([])
+              ws.append(headers)
+
+              for row in rows:
+                  ws.append([
+                      str(value)[:30000] if value is not None else ""
+                      for value in row
+                  ])
+
+              ws["A1"].font = Font(bold=True, size=16, color="147D78")
+
+              for cell in ws[7]:
+                  cell.font = Font(bold=True, color="FFFFFF")
+                  cell.fill = PatternFill("solid", fgColor="147D78")
+
+              ws.freeze_panes = "A8"
+              ws.auto_filter.ref = (
+                  f"A7:{get_column_letter(len(headers))}{max(7, ws.max_row)}"
+              )
+
+              for column in ws.columns:
+                  letter = get_column_letter(column[0].column)
+                  width = max(len(str(c.value or "")) for c in column)
+                  ws.column_dimensions[letter].width = min(max(width + 3, 15), 65)
+
+              for row in ws.iter_rows():
+                  for cell in row:
+                      cell.alignment = Alignment(vertical="top", wrap_text=True)
+
+              wb.save(os.path.join("backend-excel", filename))
+
+          if os.path.exists(log_file):
+              with open(log_file, encoding="utf-8", errors="replace") as f:
+                  log_text = f.read()
+          else:
+              log_text = "Backend test log was not generated."
+
+          summary = [
+              ["Backend compilation outcome", compile_outcome],
+              ["Compilation exit code", compile_exit],
+              ["Backend pytest outcome", test_outcome],
+              ["Pytest exit code", test_exit],
+              ["Discovered test cases", len(tests)],
+              ["Passed tests", len(passed)],
+              ["Failed or errored tests", len(failed)],
+              ["Skipped tests", len(skipped)],
+              ["JUnit XML available", os.path.exists(xml_file)],
+              ["Backend test execution log", log_text[:30000]]
+          ]
+
+          create_report(
+              "01_Backend_CI_Summary.xlsx",
+              "ENZYXNOVA BACKEND CI SUMMARY",
+              ["Metric", "Value"],
+              summary
+          )
+
+          headers = [
+              "Test Name", "Test Class", "Test File",
+              "Duration (seconds)", "Status", "Details"
+          ]
+
+          def rows(items):
+              return [
+                  [
+                      t["name"], t["class"], t["file"],
+                      t["time"], t["status"], t["details"]
+                  ]
+                  for t in items
+              ]
+
+          create_report(
+              "02_Backend_Test_Cases.xlsx",
+              "BACKEND INDIVIDUAL TEST CASES",
+              headers,
+              rows(tests)
+          )
+
+          create_report(
+              "03_Backend_Pass_Results.xlsx",
+              "BACKEND PASSED TESTS",
+              headers,
+              rows(passed)
+          )
+
+          create_report(
+              "04_Backend_Fail_Skipped.xlsx",
+              "BACKEND FAILED AND SKIPPED TESTS",
+              headers,
+              rows(failed + skipped)
+          )
+
+          create_report(
+              "05_Backend_Test_Evidence.xlsx",
+              "BACKEND DETAILED TEST EVIDENCE",
+              headers,
+              rows(tests)
+          )
+
+          print("Generated five Backend Excel reports.")
+          print("Passed:", len(passed))
+          print("Failed/errors:", len(failed))
+          print("Skipped:", len(skipped))
+          PY
+
+      - name: Upload Excel 1 - Backend Summary
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: backend-ci-summary
+          path: backend-excel/01_Backend_CI_Summary.xlsx
+          if-no-files-found: error
+          retention-days: 90
+
+      - name: Upload Excel 2 - Test Cases
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: backend-test-cases
+          path: backend-excel/02_Backend_Test_Cases.xlsx
+          if-no-files-found: error
+          retention-days: 90
+
+      - name: Upload Excel 3 - Passed Tests
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: backend-pass-results
+          path: backend-excel/03_Backend_Pass_Results.xlsx
+          if-no-files-found: error
+          retention-days: 90
+
+      - name: Upload Excel 4 - Failed Tests
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: backend-fail-results
+          path: backend-excel/04_Backend_Fail_Skipped.xlsx
+          if-no-files-found: error
+          retention-days: 90
+
+      - name: Upload Excel 5 - Test Evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: backend-test-evidence
+          path: backend-excel/05_Backend_Test_Evidence.xlsx
+          if-no-files-found: error
+          retention-days: 90
+
+      - name: Enforce original backend check results
+        if: always()
+        run: |
+          if [ "${{ steps.compile.outcome }}" != "success" ]; then
+            echo "Backend compilation failed."
+            exit 1
+          fi
+
+          if [ "${{ steps.backend_tests.outcome }}" != "success" ]; then
+            echo "Backend tests failed."
+            exit 1
+          fi

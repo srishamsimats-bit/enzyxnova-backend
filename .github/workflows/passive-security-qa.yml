@@ -1,3 +1,4 @@
+
 name: Passive Security QA
 
 on:
@@ -11,11 +12,12 @@ permissions:
   contents: read
 
 jobs:
-  python-security-audit:
-    name: Five passive security tests
+  passive-security-audit:
+    name: Security Checks and Excel Reports
     runs-on: ubuntu-latest
+
     steps:
-      - name: Check out repository
+      - name: Checkout repository
         uses: actions/checkout@v4
 
       - name: Set up Python
@@ -23,10 +25,331 @@ jobs:
         with:
           python-version: '3.11'
 
-      - name: Install security test tools
+      - name: Install security and report tools
         run: |
           python -m pip install --upgrade pip
-          python -m pip install pytest pip-audit bandit
+          python -m pip install pytest pip-audit bandit openpyxl
 
-      - name: Run five passive security tests
-        run: python -m pytest qa-tests/test_passive_security.py -v
+      - name: Install backend dependencies
+        run: |
+          if [ -f requirements.txt ]; then
+            python -m pip install -r requirements.txt
+          fi
+
+      - name: Prepare report directory
+        run: mkdir -p security-excel
+
+      - name: Run original passive security pytest checks
+        id: security_tests
+        continue-on-error: true
+        run: |
+          set +e
+          python -m pytest qa-tests/test_passive_security.py -v \
+            --junitxml=security-excel/security-test-results.xml \
+            2>&1 | tee security-excel/security-test-log.txt
+          result=${PIPESTATUS[0]}
+          echo "exit_code=$result" >> "$GITHUB_OUTPUT"
+          exit "$result"
+
+      - name: Run dependency vulnerability audit
+        id: dependency_audit
+        if: always()
+        continue-on-error: true
+        run: |
+          set +e
+          pip-audit --format json --output security-excel/pip-audit.json
+          result=$?
+          echo "exit_code=$result" >> "$GITHUB_OUTPUT"
+          exit 0
+
+      - name: Run Bandit static security analysis
+        id: bandit_scan
+        if: always()
+        continue-on-error: true
+        run: |
+          set +e
+          bandit -r . -f json -o security-excel/bandit-results.json \
+            --exclude ./.git,./.venv,./venv,./build
+          result=$?
+          echo "exit_code=$result" >> "$GITHUB_OUTPUT"
+          exit 0
+
+      - name: Generate five Passive Security Excel reports
+        if: always()
+        env:
+          PYTEST_OUTCOME: ${{ steps.security_tests.outcome }}
+          PYTEST_EXIT: ${{ steps.security_tests.outputs.exit_code }}
+          AUDIT_OUTCOME: ${{ steps.dependency_audit.outcome }}
+          AUDIT_EXIT: ${{ steps.dependency_audit.outputs.exit_code }}
+          BANDIT_OUTCOME: ${{ steps.bandit_scan.outcome }}
+          BANDIT_EXIT: ${{ steps.bandit_scan.outputs.exit_code }}
+          RUN_NUMBER: ${{ github.run_number }}
+          REPOSITORY: ${{ github.repository }}
+        run: |
+          python - <<'PY'
+          import json
+          import os
+          import xml.etree.ElementTree as ET
+          from datetime import datetime, timezone
+          from openpyxl import Workbook
+          from openpyxl.styles import Font, PatternFill, Alignment
+          from openpyxl.utils import get_column_letter
+
+          os.makedirs("security-excel", exist_ok=True)
+
+          def read_json(path):
+              if not os.path.exists(path):
+                  return {}
+              try:
+                  with open(path, encoding="utf-8", errors="replace") as f:
+                      return json.load(f)
+              except (json.JSONDecodeError, OSError) as exc:
+                  print("Could not read", path, exc)
+                  return {}
+
+          audit = read_json("security-excel/pip-audit.json")
+          bandit = read_json("security-excel/bandit-results.json")
+
+          tests = []
+          xml_path = "security-excel/security-test-results.xml"
+
+          if os.path.exists(xml_path):
+              try:
+                  root = ET.parse(xml_path).getroot()
+
+                  for case in root.iter("testcase"):
+                      failure = case.find("failure")
+                      error = case.find("error")
+                      skipped = case.find("skipped")
+
+                      status = "PASS"
+                      details = ""
+
+                      if skipped is not None:
+                          status = "SKIPPED"
+                          details = skipped.get("message", "") or (skipped.text or "")
+                      elif failure is not None:
+                          status = "FAIL"
+                          details = (
+                              (failure.get("message", "") or "")
+                              + "\n"
+                              + (failure.text or "")
+                          )
+                      elif error is not None:
+                          status = "ERROR"
+                          details = (
+                              (error.get("message", "") or "")
+                              + "\n"
+                              + (error.text or "")
+                          )
+
+                      tests.append([
+                          case.get("name", ""),
+                          case.get("classname", ""),
+                          case.get("time", ""),
+                          status,
+                          details.strip()[:30000]
+                      ])
+
+              except (ET.ParseError, OSError) as exc:
+                  print("Pytest XML parsing error:", exc)
+
+          dependencies = []
+
+          for dep in audit.get("dependencies", []):
+              for vuln in dep.get("vulns", []) or []:
+                  dependencies.append([
+                      dep.get("name", ""),
+                      dep.get("version", ""),
+                      vuln.get("id", ""),
+                      ", ".join(vuln.get("fix_versions", []) or []),
+                      vuln.get("description", "")
+                  ])
+
+          findings = []
+
+          for item in bandit.get("results", []):
+              findings.append([
+                  item.get("filename", ""),
+                  item.get("line_number", ""),
+                  item.get("test_id", ""),
+                  item.get("test_name", ""),
+                  item.get("issue_severity", ""),
+                  item.get("issue_confidence", ""),
+                  item.get("issue_text", ""),
+                  item.get("code", "")
+              ])
+
+          passed = sum(1 for test in tests if test[3] == "PASS")
+          failed = sum(1 for test in tests if test[3] in ("FAIL", "ERROR"))
+          skipped = sum(1 for test in tests if test[3] == "SKIPPED")
+
+          timestamp = datetime.now(timezone.utc).isoformat()
+
+          def report(filename, title, headers, rows):
+              wb = Workbook()
+              ws = wb.active
+              ws.title = "Report"
+
+              ws.append([title])
+              ws.append(["Generated UTC", timestamp])
+              ws.append(["Repository", os.getenv("REPOSITORY", "")])
+              ws.append(["Workflow", "Passive Security QA"])
+              ws.append(["Run number", os.getenv("RUN_NUMBER", "")])
+              ws.append([])
+              ws.append(headers)
+
+              for row in rows:
+                  ws.append([
+                      str(value)[:30000] if value is not None else ""
+                      for value in row
+                  ])
+
+              ws["A1"].font = Font(bold=True, size=16, color="147D78")
+
+              for cell in ws[7]:
+                  cell.font = Font(bold=True, color="FFFFFF")
+                  cell.fill = PatternFill("solid", fgColor="147D78")
+
+              ws.freeze_panes = "A8"
+              ws.auto_filter.ref = (
+                  f"A7:{get_column_letter(len(headers))}{max(7, ws.max_row)}"
+              )
+
+              for column in ws.columns:
+                  letter = get_column_letter(column[0].column)
+                  width = max(len(str(cell.value or "")) for cell in column)
+                  ws.column_dimensions[letter].width = min(max(width + 2, 15), 60)
+
+              for row in ws.iter_rows():
+                  for cell in row:
+                      cell.alignment = Alignment(vertical="top", wrap_text=True)
+
+              wb.save("security-excel/" + filename)
+
+          summary = [
+              ["Original pytest outcome", os.getenv("PYTEST_OUTCOME", "unknown")],
+              ["Pytest exit code", os.getenv("PYTEST_EXIT", "not recorded")],
+              ["Dependency audit outcome", os.getenv("AUDIT_OUTCOME", "unknown")],
+              ["Dependency audit exit code", os.getenv("AUDIT_EXIT", "not recorded")],
+              ["Bandit outcome", os.getenv("BANDIT_OUTCOME", "unknown")],
+              ["Bandit exit code", os.getenv("BANDIT_EXIT", "not recorded")],
+              ["Pytest cases discovered", len(tests)],
+              ["Pytest passed", passed],
+              ["Pytest failed/errors", failed],
+              ["Pytest skipped", skipped],
+              ["Dependency vulnerabilities", len(dependencies)],
+              ["Bandit findings", len(findings)]
+          ]
+
+          evidence = [
+              [
+                  "Passive security pytest",
+                  os.getenv("PYTEST_OUTCOME", "unknown"),
+                  os.path.exists(xml_path)
+              ],
+              [
+                  "pip-audit",
+                  os.getenv("AUDIT_OUTCOME", "unknown"),
+                  os.path.exists("security-excel/pip-audit.json")
+              ],
+              [
+                  "Bandit",
+                  os.getenv("BANDIT_OUTCOME", "unknown"),
+                  os.path.exists("security-excel/bandit-results.json")
+              ]
+          ]
+
+          report(
+              "01_Security_CI_Summary.xlsx",
+              "PASSIVE SECURITY SUMMARY",
+              ["Metric", "Value"],
+              summary
+          )
+
+          report(
+              "02_Security_Test_Cases.xlsx",
+              "PASSIVE SECURITY TEST CASES",
+              ["Test Name", "Test Class", "Duration", "Status", "Details"],
+              tests
+          )
+
+          report(
+              "03_Dependency_Audit.xlsx",
+              "DEPENDENCY VULNERABILITY AUDIT",
+              ["Package", "Installed Version", "Vulnerability ID", "Fix Versions", "Description"],
+              dependencies
+          )
+
+          report(
+              "04_Bandit_Static_Analysis.xlsx",
+              "BANDIT STATIC SECURITY FINDINGS",
+              ["File", "Line", "Test ID", "Test Name", "Severity", "Confidence", "Finding", "Code"],
+              findings
+          )
+
+          report(
+              "05_Security_Test_Evidence.xlsx",
+              "SECURITY EXECUTION EVIDENCE",
+              ["Security Tool", "Execution Outcome", "Result File Available"],
+              evidence
+          )
+
+          print("Five Passive Security Excel reports generated.")
+          print("Pytest cases:", len(tests))
+          print("Dependency vulnerabilities:", len(dependencies))
+          print("Bandit findings:", len(findings))
+          PY
+
+      - name: Upload Excel 1 - Summary
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: passive-security-summary
+          path: security-excel/01_Security_CI_Summary.xlsx
+          if-no-files-found: error
+          retention-days: 90
+
+      - name: Upload Excel 2 - Test Cases
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: passive-security-test-cases
+          path: security-excel/02_Security_Test_Cases.xlsx
+          if-no-files-found: error
+          retention-days: 90
+
+      - name: Upload Excel 3 - Dependency Audit
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: passive-security-dependency-audit
+          path: security-excel/03_Dependency_Audit.xlsx
+          if-no-files-found: error
+          retention-days: 90
+
+      - name: Upload Excel 4 - Bandit Findings
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: passive-security-bandit-findings
+          path: security-excel/04_Bandit_Static_Analysis.xlsx
+          if-no-files-found: error
+          retention-days: 90
+
+      - name: Upload Excel 5 - Security Evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: passive-security-evidence
+          path: security-excel/05_Security_Test_Evidence.xlsx
+          if-no-files-found: error
+          retention-days: 90
+
+      - name: Enforce original passive security tests
+        if: always()
+        run: |
+          if [ "${{ steps.security_tests.outcome }}" != "success" ]; then
+            echo "Original passive security pytest checks failed."
+            exit 1
+          fi
